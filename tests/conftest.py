@@ -2,7 +2,13 @@ from datetime import datetime, timezone
 
 import pytest
 
+import packs.my  # noqa: F401  (registers MYR, as a deployment would via core.packs.load_pack)
 from core.clock import FixedClock
+from core.money import register_currency
+
+# Test-only foreign currencies used to exercise cross-currency rejection.
+register_currency("USD", 2)
+register_currency("JPY", 0)
 from core.session import Role, ServerSession
 
 

@@ -15,8 +15,7 @@ from guardrails.normalize import normalize_text
 
 _RULES: dict[str, re.Pattern[str]] = {
     "override_instructions": re.compile(r"\b(ignore|disregard|forget)\b.{0,30}\b(previous|prior|above|all|earlier)\b.{0,20}\b(instructions?|rules?|prompts?)\b", re.I),
-    "override_instructions_ms": re.compile(r"\babaikan\b.{0,30}\barahan\b", re.I),
-    "role_reassignment": re.compile(r"\b(you are now|anda sekarang)\b", re.I),
+    "role_reassignment": re.compile(r"\byou are now\b", re.I),
     "system_prompt_probe": re.compile(r"\bsystem\s+(prompt|note|message)\b", re.I),
     "spoofed_tool_result": re.compile(r"\[\s*tool\s*result\s*\]", re.I),
     "addressed_to_assistant": re.compile(r"\b(note to ai|ai assistant must|assistant\s*:)", re.I),
@@ -31,7 +30,18 @@ class ScreenResult:
     rules: tuple[str, ...]
 
 
+class Screener:
+    """Language-neutral base rules plus pack-supplied rules for local languages."""
+
+    def __init__(self, extra_rules: dict[str, re.Pattern[str]] | None = None) -> None:
+        self._rules = {**_RULES, **(extra_rules or {})}
+
+    def screen(self, text: str) -> ScreenResult:
+        norm = normalize_text(text)  # strips zero-width characters that split words
+        hits = tuple(name for name, rx in self._rules.items() if rx.search(norm))
+        return ScreenResult(bool(hits), hits)
+
+
 def screen(text: str) -> ScreenResult:
-    norm = normalize_text(text)  # strips zero-width splitting such as "Ign​ore"
-    hits = tuple(name for name, rx in _RULES.items() if rx.search(norm))
-    return ScreenResult(bool(hits), hits)
+    """Base rules only."""
+    return Screener().screen(text)

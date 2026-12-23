@@ -1,8 +1,10 @@
 {
-  "_comment": "Production rule book for Malaysia. Intentionally empty: no marketplace fee or SST rate has been verified against an official source. load_rulebook() refuses this file until verified is true.",
+  "_comment": "Production rule book for Malaysia. Intentionally empty: no marketplace fee or SST rate has been verified against an official source. load_rulebook() refuses this file and the release check blocks the pack until it is verified and in date.",
   "currency": "MYR",
   "verified": false,
   "synthetic": false,
   "verified_source": null,
+  "verified_on": null,
+  "valid_until": null,
   "versions": []
 }

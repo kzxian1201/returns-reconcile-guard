@@ -206,7 +206,7 @@ def test_s12b_source_row_is_record_start_line(schemas, tmp_path):
 def test_s13_bom_and_optional_columns(schemas, rules, tmp_path):
     o, s = schemas
     p = tmp_path / O
-    p.write_bytes("﻿Order ID,Order Date,Currency,Item Subtotal\r\no-1,2026-02-01,MYR,100.00\r\n".encode("utf-8"))
+    p.write_bytes("\ufeffOrder ID,Order Date,Currency,Item Subtotal\r\no-1,2026-02-01,MYR,100.00\r\n".encode("utf-8"))
     r = reconcile(ingest_csv(p, o), ingest_csv(write_csv(tmp_path, S, [SET_HEADER, SET_ROW]), s), rules)
     assert r.discrepancies == () and r.clean_orders == ("o-1",)
 

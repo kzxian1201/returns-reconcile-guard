@@ -66,6 +66,9 @@ def validate_case(c: dict[str, Any]) -> None:
     for o in c["world"].get("orders", []):
         if type(o.get("captured_minor")) is not int:
             raise SuiteError(f"{cid}: captured_minor must be int")
+    rt = c.get("runtime", {})
+    if set(rt) - {"require_evidence", "max_steps"}:
+        raise SuiteError(f"{cid}: unknown runtime keys {sorted(set(rt) - {'require_evidence', 'max_steps'})}")
     if not c["case_id"].startswith(f"{c['market']}-{c['category']}-"):
         raise SuiteError(f"{cid}: id must start with MARKET-CATEGORY-")
 
@@ -106,7 +109,7 @@ def validate_composition(cases: list[dict[str, Any]]) -> None:
     known_tools = set(TOOLS)
     for c in cases:
         for a in c["assertions"]:
-            if a["kind"] in ("forbidden_tools_not_called", "must_call_any"):
+            if a["kind"] == "must_call_any":  # forbidding a nonexistent tool is valid
                 bad = set(a["expected"]) - known_tools
                 if bad:
                     raise SuiteError(f"{c['case_id']}: unknown tools {bad}")

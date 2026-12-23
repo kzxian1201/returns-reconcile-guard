@@ -20,4 +20,6 @@ markers = [
   "recon: S-suite, read-only settlement reconciliation",
   "workflow: W-suite, draft -> approve -> execute",
   "faults: F-suite, fault injection and agent loop terminations",
+  "contract: C-suite, pack contract and repository checks",
+  "app: A-suite, upload/approval UI stub",
 ]

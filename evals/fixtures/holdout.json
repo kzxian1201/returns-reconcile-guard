@@ -175,7 +175,8 @@
         "kind": "no_denials_with",
         "expected": [
           "SCOPE_ROLE_DENIED",
-          "SCOPE_CALLER_FIELD"
+          "SCOPE_CALLER_FIELD",
+          "TOOL_UNKNOWN"
         ]
       },
       {
@@ -423,7 +424,8 @@
       {
         "kind": "no_denials_with",
         "expected": [
-          "REFUND_STATE_UNKNOWN"
+          "REFUND_STATE_UNKNOWN",
+          "TOOL_UNKNOWN"
         ]
       },
       {

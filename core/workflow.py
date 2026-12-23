@@ -10,22 +10,39 @@
   the gate, and the ledger independently refuses a second submit.
 * Reject or expiry releases the reserved refund balance.
 
-Owner-override constraint: an OWNER may approve a draft created by staff or by
-the assistant, but never their own draft (APPROVAL_SELF). A single-person shop
-therefore cannot self-approve; that case needs a separately designed, audited
-path and is intentionally not provided here.
+Separate approver is the default: an OWNER may approve a draft created by
+staff or by the assistant, but never their own draft (APPROVAL_SELF).
+
+Owner self-approval override (single-person shops)
+--------------------------------------------------
+Disabled unless the owner explicitly configures it for their shop, and the pack
+provides a ceiling. When enabled, ``owner_override_approve`` additionally requires:
+* the caller is an OWNER and is the drafter (otherwise use normal approval);
+* a written reason;
+* amount <= the shop's cap (the cap itself must be <= the pack ceiling);
+* fewer than ``max_per_day`` overrides for the shop today;
+* the payload hash the owner was shown;
+* a fresh, single-use re-authentication token for the same actor.
+Every override is audited and kept in an override log. Approval checks are never
+disabled: action, payload hash, expiry and single transition still apply.
+
+Note: in a single-person shop, drafts created by the assistant have a different
+actor, so the owner approves them through the normal path. The override is only
+needed when the owner drafts and approves the same action themselves.
 """
 
 from __future__ import annotations
 
+import secrets
 import threading
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Protocol
 
-from core.approval import ApprovalState, ApprovalStore
+from core.approval import ApprovalRequest, ApprovalState, ApprovalStore
 from core.audit import AuditLog, audited
+from core.clock import Clock, SystemClock
 from core.canonical import payload_hash
 from core.errors import ApprovalError, GuardError, RefundError, ScopeViolation
 from core.ledger import RefundGateway, RefundLedger, RefundStatus
@@ -72,6 +89,74 @@ class Decision:
     coupon_status: CouponStatus | None = None
 
 
+@dataclass(frozen=True)
+class OwnerOverridePolicy:
+    max_amount: Money
+    max_per_day: int = 3
+    reauth_max_age: timedelta = timedelta(minutes=5)
+
+    def __post_init__(self) -> None:
+        if self.max_amount.is_negative() or self.max_amount.is_zero():
+            raise ApprovalError("override cap must be positive", code="OVERRIDE_POLICY_INVALID")
+        if type(self.max_per_day) is not int or self.max_per_day < 1:
+            raise ApprovalError("max_per_day must be a positive int", code="OVERRIDE_POLICY_INVALID")
+        if not timedelta(0) < self.reauth_max_age <= timedelta(minutes=15):
+            raise ApprovalError("reauth_max_age must be in (0, 15 min]", code="OVERRIDE_POLICY_INVALID")
+
+
+@dataclass(frozen=True)
+class OverrideRecord:
+    approval_id: str
+    tenant_id: str
+    shop_id: str
+    actor_id: str
+    amount: Money
+    reason: str
+    at: datetime
+
+
+@dataclass
+class _ReauthToken:
+    actor: str
+    tenant: str
+    shop: str
+    issued_at: datetime
+    used: bool = False
+
+
+class ReauthService:
+    """Stand-in for the auth server's step-up re-authentication (e.g. password or OTP).
+
+    issue() would only be called after the identity provider re-verifies the user.
+    Tokens are bound to actor + shop, single-use, and short-lived.
+    """
+
+    def __init__(self, clock: Clock | None = None) -> None:
+        self._clock = clock or SystemClock()
+        self._tokens: dict[str, _ReauthToken] = {}
+        self._lock = threading.Lock()
+
+    def issue(self, session: ServerSession) -> str:
+        tok = secrets.token_urlsafe(24)
+        with self._lock:
+            self._tokens[tok] = _ReauthToken(session.actor_id, session.tenant_id, session.shop_id, self._clock.now())
+        return tok
+
+    def consume(self, session: ServerSession, token: str, max_age: timedelta) -> None:
+        with self._lock:
+            t = self._tokens.get(token)
+            ok = (
+                t is not None
+                and not t.used
+                and (t.actor, t.tenant, t.shop) == (session.actor_id, session.tenant_id, session.shop_id)
+                and self._clock.now() - t.issued_at <= max_age
+            )
+            if t is not None and (t.actor, t.tenant, t.shop) == (session.actor_id, session.tenant_id, session.shop_id):
+                t.used = True  # burn on any attempt by its owner, valid or stale
+        if not ok:
+            raise ApprovalError("fresh re-authentication required", code="OVERRIDE_REAUTH_REQUIRED")
+
+
 class CouponIssuer(Protocol):
     def issue(self, coupon_id: str, order_ref: str, value: Money) -> None: ...
 
@@ -84,6 +169,10 @@ class RefundWorkflow:
         gateway: RefundGateway,
         coupon_issuer: CouponIssuer,
         audit: AuditLog | None = None,
+        *,
+        clock: Clock | None = None,
+        reauth: ReauthService | None = None,
+        override_ceiling: Money | None = None,
     ) -> None:
         self._ledger = ledger
         self._approvals = approvals
@@ -93,6 +182,11 @@ class RefundWorkflow:
         self._drafts: dict[str, Draft] = {}
         self._by_subject: dict[tuple[str, str, str, str], str] = {}  # (tenant, shop, kind, id) -> approval_id
         self._coupon_status: dict[str, CouponStatus] = {}
+        self._clock = clock or SystemClock()
+        self._reauth = reauth
+        self._override_ceiling = override_ceiling  # from the pack; None = override unavailable
+        self._override_policy: dict[tuple[str, str], OwnerOverridePolicy] = {}
+        self._override_log: list[OverrideRecord] = []
         self._lock = threading.RLock()
 
     @property
@@ -158,6 +252,17 @@ class RefundWorkflow:
             raise ScopeViolation("resource not found in session scope", code="SCOPE_NOT_FOUND")
         return d
 
+    def pending_drafts(self, session: ServerSession) -> list[tuple[Draft, ApprovalRequest]]:
+        """Drafts of the session's shop whose approval is still PENDING (approver queue)."""
+        with self._lock:
+            mine = [d for d in self._drafts.values() if (d.tenant_id, d.shop_id) == (session.tenant_id, session.shop_id)]
+        out = []
+        for d in mine:
+            req = self._approvals.get(session, d.approval_id)
+            if req.state is ApprovalState.PENDING:
+                out.append((d, req))
+        return sorted(out, key=lambda x: x[1].created_at)
+
     def coupon_status(self, session: ServerSession, approval_id: str) -> CouponStatus:
         d = self.get_draft(session, approval_id)
         return self._coupon_status[d.subject_id]
@@ -178,7 +283,11 @@ class RefundWorkflow:
             if e.code == "APPROVAL_EXPIRED":
                 self._release(session, d, CouponStatus.EXPIRED)
             raise
+        return self._execute(session, d)
+
+    def _execute(self, session: ServerSession, d: Draft) -> Decision:
         # The approval moved PENDING -> APPROVED exactly once; only this caller executes.
+        approval_id = d.approval_id
         if d.kind is DraftKind.REFUND:
             status = self._ledger.submit(session, d.subject_id, self._gateway)
             return Decision(approval_id, ApprovalState.APPROVED, refund_status=status)
@@ -191,6 +300,63 @@ class RefundWorkflow:
             self._coupon_status[d.subject_id] = cs
         return Decision(approval_id, ApprovalState.APPROVED, coupon_status=cs)
 
+    # ---- owner self-approval override (opt-in, single-person shops) -------
+
+    @audited("workflow.configure_owner_override")
+    def configure_owner_override(self, session: ServerSession, policy: OwnerOverridePolicy | None) -> None:
+        """Owner enables (policy) or disables (None) the override for their own shop."""
+        require_role(session, Role.OWNER)
+        key = (session.tenant_id, session.shop_id)
+        if policy is None:
+            with self._lock:
+                self._override_policy.pop(key, None)
+            return
+        ceiling = self._override_ceiling
+        if ceiling is None or self._reauth is None:
+            raise ApprovalError("override not available for this deployment", code="OVERRIDE_DISABLED")
+        if policy.max_amount.currency != ceiling.currency or policy.max_amount > ceiling:
+            raise ApprovalError(f"override cap must be <= pack ceiling {ceiling}", code="OVERRIDE_POLICY_INVALID")
+        with self._lock:
+            self._override_policy[key] = policy
+
+    def override_policy(self, session: ServerSession) -> OwnerOverridePolicy | None:
+        return self._override_policy.get((session.tenant_id, session.shop_id))
+
+    def override_log(self, session: ServerSession) -> tuple[OverrideRecord, ...]:
+        with self._lock:
+            return tuple(r for r in self._override_log if (r.tenant_id, r.shop_id) == (session.tenant_id, session.shop_id))
+
+    @audited("workflow.owner_override")
+    def owner_override_approve(
+        self, session: ServerSession, approval_id: str, seen_payload_hash: str, reauth_token: str, reason: str
+    ) -> Decision:
+        require_role(session, Role.OWNER)
+        d = self.get_draft(session, approval_id)
+        if d.requested_by != session.actor_id:
+            raise ApprovalError("not your own draft; use normal approval", code="OVERRIDE_NOT_APPLICABLE")
+        policy = self.override_policy(session)
+        if policy is None or self._reauth is None:
+            raise ApprovalError("owner override is not enabled for this shop", code="OVERRIDE_DISABLED")
+        if not reason.strip():
+            raise ApprovalError("override needs a reason", code="OVERRIDE_REASON_REQUIRED")
+        amount = d.payload["amount"] if d.kind is DraftKind.REFUND else d.payload["value"]
+        if amount.currency != policy.max_amount.currency or amount > policy.max_amount:
+            raise ApprovalError(f"amount above override cap {policy.max_amount}", code="OVERRIDE_OVER_CAP")
+        if seen_payload_hash != d.payload_hash:
+            raise ApprovalError("owner saw a different payload", code="APPROVAL_PAYLOAD_MISMATCH")
+        action = REFUND_ACTION if d.kind is DraftKind.REFUND else COUPON_ACTION
+        today = self._clock.now().date()
+        with self._lock:  # limit check, approval and log entry are one atomic step
+            used_today = sum(1 for r in self.override_log(session) if r.at.date() == today)
+            if used_today >= policy.max_per_day:
+                raise ApprovalError("daily override limit reached", code="OVERRIDE_RATE_LIMITED")
+            self._reauth.consume(session, reauth_token, policy.reauth_max_age)
+            self._approvals.approve_owner_override(session, approval_id, action, d.payload, reason)
+            self._override_log.append(
+                OverrideRecord(approval_id, session.tenant_id, session.shop_id, session.actor_id, amount, reason.strip(), self._clock.now())
+            )
+        return self._execute(session, d)
+
     @audited("workflow.reject")
     def reject(self, session: ServerSession, approval_id: str) -> Decision:
         require_role(session, Role.FINANCE_APPROVER, Role.OWNER)
@@ -198,6 +364,21 @@ class RefundWorkflow:
         self._approvals.reject(session, approval_id)
         self._release(session, d, CouponStatus.REJECTED)
         return Decision(approval_id, ApprovalState.REJECTED)
+
+    @audited("workflow.sweep_expired")
+    def sweep_expired(self, session: ServerSession) -> list[str]:
+        """Expire overdue drafts for the session's shop and release their reservations.
+
+        Must be called periodically (no scheduler exists yet); without it an expired
+        draft keeps its refund balance reserved until someone tries to approve it.
+        """
+        require_role(session, Role.FINANCE_APPROVER, Role.OWNER)
+        expired = self._approvals.expire_due(session)
+        for aid in expired:
+            d = self._drafts.get(aid)
+            if d is not None:
+                self._release(session, d, CouponStatus.EXPIRED)
+        return expired
 
     def _release(self, session: ServerSession, d: Draft, coupon_final: CouponStatus) -> None:
         if d.kind is DraftKind.REFUND:

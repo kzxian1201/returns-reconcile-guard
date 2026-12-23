@@ -2,8 +2,11 @@
   "pack_id": "my",
   "country": "MY",
   "currency": "MYR",
-  "status": "active",
+  "currency_exponent": 2,
+  "status": "development",
   "pii_detectors": "packs.my.pii:detectors",
+  "injection_rules": "packs.my.injection:RULES",
   "fee_config": "fees.json",
-  "recon_schema": "recon_schema.json"
+  "recon_schema": "recon_schema.json",
+  "policy": "policy.json"
 }

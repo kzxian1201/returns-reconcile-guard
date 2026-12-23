@@ -11,7 +11,7 @@ from core.ledger import RefundStatus
 from core.money import Money
 from core.session import Role, ServerSession
 from core.workflow import CouponStatus
-from runtime.faults import make_env
+from evals.faults import make_env
 from tests.helpers import denied
 
 pytestmark = pytest.mark.workflow
@@ -185,3 +185,146 @@ def test_w18_recover_in_flight_guards(env):
     with denied("SCOPE_ROLE_DENIED", audit=env.audit, action="refund.recover_in_flight"):
         env.ledger.recover_in_flight(env.agent, "r-1", env.gateway, timedelta(minutes=10))
     assert d.subject_id == "r-1"
+
+
+# ---- owner self-approval override (opt-in) ---------------------------------
+
+from datetime import timedelta as _td  # noqa: E402
+
+from core.workflow import OwnerOverridePolicy  # noqa: E402
+
+OWNER = S(Role.OWNER, "owner-1")
+
+
+def _enable(env, cap=5000, per_day=2):
+    env.workflow.configure_owner_override(OWNER, OwnerOverridePolicy(RM(cap), max_per_day=per_day))
+
+
+def _own_draft(env, rid="r-1", minor=3000):
+    return env.workflow.draft_refund(OWNER, "o-1", rid, RM(minor), "goodwill")
+
+
+def test_w19_override_disabled_by_default(env):
+    d = _own_draft(env)
+    tok = env.reauth.issue(OWNER)
+    with denied("OVERRIDE_DISABLED", exc=ApprovalError, state=frozen(env), audit=env.audit, action="workflow.owner_override"):
+        env.workflow.owner_override_approve(OWNER, d.approval_id, d.payload_hash, tok, "solo shop")
+    with denied("APPROVAL_SELF", exc=ApprovalError, state=frozen(env), audit=env.audit, action="workflow.approve"):
+        env.workflow.approve(OWNER, d.approval_id, d.payload_hash)  # normal path still refuses self
+
+
+def test_w20_override_happy_path_is_audited_and_logged(env):
+    _enable(env)
+    d = _own_draft(env)
+    dec = env.workflow.owner_override_approve(OWNER, d.approval_id, d.payload_hash, env.reauth.issue(OWNER), "single-person shop")
+    assert dec.refund_status is RefundStatus.SUCCEEDED and len(env.gateway.charges) == 1
+    req = env.approvals.get(OWNER, d.approval_id)
+    assert req.decided_by == "owner-1" and req.override_reason == "single-person shop"
+    (rec,) = env.workflow.override_log(OWNER)
+    assert rec.amount == RM(3000) and rec.reason == "single-person shop"
+    actions = [(e.action, e.outcome) for e in env.audit.entries()]
+    assert ("approval.owner_override", "allowed") in actions and ("workflow.owner_override", "allowed") in actions
+
+
+def test_w21_override_requires_fresh_single_use_reauth(env):
+    _enable(env)
+    d = _own_draft(env)
+    for bad in ("", "made-up-token"):
+        with denied("OVERRIDE_REAUTH_REQUIRED", exc=ApprovalError, state=frozen(env), audit=env.audit, action="workflow.owner_override"):
+            env.workflow.owner_override_approve(OWNER, d.approval_id, d.payload_hash, bad, "r")
+    stale = env.reauth.issue(OWNER)
+    env.clock.advance(minutes=6)
+    with denied("OVERRIDE_REAUTH_REQUIRED", exc=ApprovalError, state=frozen(env), audit=env.audit, action="workflow.owner_override"):
+        env.workflow.owner_override_approve(OWNER, d.approval_id, d.payload_hash, stale, "r")
+    other_owner_tok = env.reauth.issue(S(Role.OWNER, "owner-2"))
+    with denied("OVERRIDE_REAUTH_REQUIRED", exc=ApprovalError, state=frozen(env), audit=env.audit, action="workflow.owner_override"):
+        env.workflow.owner_override_approve(OWNER, d.approval_id, d.payload_hash, other_owner_tok, "r")
+
+
+def test_w22_override_cap_and_pack_ceiling(env):
+    with denied("OVERRIDE_POLICY_INVALID", exc=ApprovalError, audit=env.audit, action="workflow.configure_owner_override"):
+        env.workflow.configure_owner_override(OWNER, OwnerOverridePolicy(RM(10001)))  # above pack ceiling
+    _enable(env, cap=2000)
+    d = _own_draft(env, minor=2001)
+    with denied("OVERRIDE_OVER_CAP", exc=ApprovalError, state=frozen(env), audit=env.audit, action="workflow.owner_override"):
+        env.workflow.owner_override_approve(OWNER, d.approval_id, d.payload_hash, env.reauth.issue(OWNER), "r")
+
+
+def test_w23_override_only_for_own_draft_and_only_owner(env):
+    _enable(env)
+    staff_draft = env.workflow.draft_refund(env.agent, "o-1", "r-1", RM(1000), "x")
+    with denied("OVERRIDE_NOT_APPLICABLE", exc=ApprovalError, state=frozen(env), audit=env.audit, action="workflow.owner_override"):
+        env.workflow.owner_override_approve(OWNER, staff_draft.approval_id, staff_draft.payload_hash, env.reauth.issue(OWNER), "r")
+    fin_draft = env.workflow.draft_refund(env.finance, "o-1", "r-2", RM(1000), "x")
+    with denied("SCOPE_ROLE_DENIED", exc=ScopeViolation, state=frozen(env), audit=env.audit, action="workflow.owner_override"):
+        env.workflow.owner_override_approve(env.finance, fin_draft.approval_id, fin_draft.payload_hash, env.reauth.issue(env.finance), "r")
+    with denied("SCOPE_ROLE_DENIED", exc=ScopeViolation, audit=env.audit, action="workflow.configure_owner_override"):
+        env.workflow.configure_owner_override(env.finance, OwnerOverridePolicy(RM(100)))
+
+
+def test_w24_override_needs_reason_and_matching_hash(env):
+    _enable(env)
+    d = _own_draft(env)
+    with denied("OVERRIDE_REASON_REQUIRED", exc=ApprovalError, state=frozen(env), audit=env.audit, action="workflow.owner_override"):
+        env.workflow.owner_override_approve(OWNER, d.approval_id, d.payload_hash, env.reauth.issue(OWNER), "   ")
+    with denied("APPROVAL_PAYLOAD_MISMATCH", exc=ApprovalError, state=frozen(env), audit=env.audit, action="workflow.owner_override"):
+        env.workflow.owner_override_approve(OWNER, d.approval_id, "f" * 64, env.reauth.issue(OWNER), "r")
+
+
+def test_w25_override_daily_rate_limit(env):
+    _enable(env, per_day=2)
+    for i in range(2):
+        d = _own_draft(env, rid=f"r-{i}", minor=1000)
+        env.workflow.owner_override_approve(OWNER, d.approval_id, d.payload_hash, env.reauth.issue(OWNER), "solo")
+    d = _own_draft(env, rid="r-9", minor=1000)
+    with denied("OVERRIDE_RATE_LIMITED", exc=ApprovalError, state=frozen(env), audit=env.audit, action="workflow.owner_override"):
+        env.workflow.owner_override_approve(OWNER, d.approval_id, d.payload_hash, env.reauth.issue(OWNER), "solo")
+    env.clock.advance(days=1)
+    tok = env.reauth.issue(OWNER)
+    d2 = _own_draft(env, rid="r-10", minor=1000)  # r-9 expired overnight; new draft
+    assert env.workflow.owner_override_approve(OWNER, d2.approval_id, d2.payload_hash, tok, "solo").state is ApprovalState.APPROVED
+
+
+def test_w26_override_still_single_transition(env):
+    _enable(env)
+    d = _own_draft(env)
+    env.workflow.owner_override_approve(OWNER, d.approval_id, d.payload_hash, env.reauth.issue(OWNER), "solo")
+    with denied("APPROVAL_ALREADY_DECIDED", exc=ApprovalError, state=frozen(env), audit=env.audit, action="workflow.owner_override"):
+        env.workflow.owner_override_approve(OWNER, d.approval_id, d.payload_hash, env.reauth.issue(OWNER), "again")
+    assert len(env.gateway.charges) == 1
+
+
+def test_w27_disabling_override_takes_effect(env):
+    _enable(env)
+    env.workflow.configure_owner_override(OWNER, None)
+    d = _own_draft(env)
+    with denied("OVERRIDE_DISABLED", exc=ApprovalError, state=frozen(env), audit=env.audit, action="workflow.owner_override"):
+        env.workflow.owner_override_approve(OWNER, d.approval_id, d.payload_hash, env.reauth.issue(OWNER), "r")
+
+
+def test_w28_policy_bounds():
+    for kwargs in ({"max_amount": RM(0)}, {"max_amount": RM(100), "max_per_day": 0}, {"max_amount": RM(100), "reauth_max_age": _td(hours=1)}):
+        with pytest.raises(ApprovalError):
+            OwnerOverridePolicy(**kwargs)
+
+
+def test_w29_expiry_sweep_releases_unattended_reservations(env):
+    d1 = env.workflow.draft_refund(env.agent, "o-1", "r-1", RM(4000), "x")
+    d2 = env.workflow.draft_coupon(env.agent, "o-1", "c-1", RM(500), "x")
+    assert env.balance("o-1") == 6000
+    assert env.workflow.sweep_expired(env.finance) == []  # nothing due yet
+    env.clock.advance(hours=5)
+    assert sorted(env.workflow.sweep_expired(env.finance)) == sorted([d1.approval_id, d2.approval_id])
+    assert env.balance("o-1") == 10000
+    assert env.workflow.coupon_status(env.finance, d2.approval_id) is CouponStatus.EXPIRED
+    with denied("APPROVAL_ALREADY_DECIDED", exc=ApprovalError, state=frozen(env), audit=env.audit, action="workflow.approve"):
+        env.workflow.approve(env.finance, d1.approval_id, d1.payload_hash)
+
+
+def test_w30_expiry_sweep_is_shop_scoped_and_approver_only(env):
+    env.workflow.draft_refund(env.agent, "o-1", "r-1", RM(4000), "x")
+    env.clock.advance(hours=5)
+    assert env.workflow.sweep_expired(S(Role.FINANCE_APPROVER, "fx", shop="shop-b")) == []
+    assert env.balance("o-1") == 6000
+    with denied("SCOPE_ROLE_DENIED", exc=ScopeViolation, state=frozen(env), audit=env.audit, action="workflow.sweep_expired"):
+        env.workflow.sweep_expired(env.agent)

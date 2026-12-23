@@ -17,6 +17,7 @@ Fail-closed rules
 from __future__ import annotations
 
 import csv
+import io
 import json
 import re
 from collections import defaultdict
@@ -179,24 +180,34 @@ def _parse_row(raw: dict[str, str], schema: TableSchema, source: str, row: int) 
 def ingest_csv(path: str | Path, schema: TableSchema) -> list[Record]:
     p = Path(path)
     with p.open(newline="", encoding="utf-8-sig") as fh:
-        reader = csv.reader(fh)
+        return _ingest_reader(csv.reader(fh), schema, p.name)
+
+
+def ingest_text(text: str, schema: TableSchema, source: str) -> list[Record]:
+    """Same rules as ingest_csv for CSV content already in memory (e.g. an upload)."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    return _ingest_reader(csv.reader(io.StringIO(text, newline="")), schema, source)
+
+
+def _ingest_reader(reader: Any, schema: TableSchema, name: str) -> list[Record]:
+    try:
+        header = [h.strip() for h in next(reader)]
+    except StopIteration:
+        raise ReconError(f"{name}: empty file", code="RECON_EMPTY_INPUT") from None
+    _check_header(header, schema, name)
+    out = []
+    while True:
+        line = reader.line_num + 1  # physical line where this record starts
         try:
-            header = [h.strip() for h in next(reader)]
+            row = next(reader)
         except StopIteration:
-            raise ReconError(f"{p.name}: empty file", code="RECON_EMPTY_INPUT") from None
-        _check_header(header, schema, p.name)
-        out = []
-        while True:
-            line = reader.line_num + 1  # physical line where this record starts
-            try:
-                row = next(reader)
-            except StopIteration:
-                break
-            if not any(cell.strip() for cell in row):
-                continue
-            if len(row) != len(header):
-                raise _bad(p.name, line, "*", f"expected {len(header)} cells, got {len(row)}")
-            out.append(_parse_row(dict(zip(header, row)), schema, p.name, line))
+            break
+        if not any(cell.strip() for cell in row):
+            continue
+        if len(row) != len(header):
+            raise _bad(name, line, "*", f"expected {len(header)} cells, got {len(row)}")
+        out.append(_parse_row(dict(zip(header, row)), schema, name, line))
     return out
 
 

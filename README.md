@@ -5,72 +5,81 @@ Guardrailed core for a marketplace returns/refund assistant for sellers.
 > **Scope:** Current implementation and evaluation cover Malaysia (MY) only; market-specific
 > rules live in `packs/` so additional markets can be added later without editing `core/`.
 
-**Status:**
-- Phase 1 (core invariants), Phase 3 (read-only reconciliation, synthetic data) and Phase 4
-  (draft -> approve -> execute workflow, fault injection; in-memory) are done.
-- Phase 2 has an eval harness and 50 synthetic MY fixtures, but no agent or LLM judge is wired,
-  so no eval results exist yet.
-- Phase 5 is a stub.
-
-See [docs/phases.md](docs/phases.md).
-
 ## Problem
 
-An assistant that helps sellers handle returns must never move money wrongly, leak buyer PII,
+An assistant that helps sellers with returns must never move money wrongly, leak buyer PII,
 or act outside the seller's shop, whatever the model outputs. Sellers also need to know when a
-marketplace payout does not match what the fee rules say. These rules are enforced in
-deterministic code, not in prompts.
+marketplace payout does not match the fee rules. These rules are enforced in deterministic
+code, not in prompts.
 
-## What is enforced
-
-- Money is integer minor units (sen) + currency; floats are rejected.
-- Tenant/shop/role come from the server session; caller-supplied scope fields are rejected.
-- Refund status is derived from an append-only ledger; a gateway timeout becomes UNKNOWN,
-  keeps holding balance, and can never be resubmitted.
-- Approvals bind actor, shop, payload hash, and expiry, and transition once.
-- Every denial carries a stable error code and is written to an audit log.
-- MY PII redaction: NFKC + invisible-character strip, +60 phones, valid-date MyKad,
-  non-PII numbers preserved.
-- The assistant can only draft refunds/coupons; a separate approver approves the exact payload
-  hash, and execution happens once. Any gateway non-answer is UNKNOWN and keeps the balance held.
-- The agent loop terminates fail-closed on step cap, repeated guard denials, missing evidence,
-  or model errors, and always hands off to a human.
-- Reconciliation is read-only and fails closed on undeclared columns, malformed cells, and
-  unverified rule books. Discrepancies report order, rule version, expected vs actual sen, and source line.
-
-## Layout
+## Architecture
 
 ```
-core/        domain-neutral invariants and reconciliation engine (no brand/country strings)
-guardrails/  normalization, redaction, retrieved-document injection screen
-runtime/     assistant tool gateway (no execution tools), bounded agent loop, fault scenarios
-packs/my/    Malaysia: PII detectors, export schema, rule book (unverified, empty)
-evals/       eval harness: schema, fixtures (dev + holdout), assertions, runner
-app/         Phase 5 stub
-docs/        roadmap, architecture, ADRs, reference mapping
-tests/       T, R, P, M, S (reconciliation), W (workflow), F (faults), E (eval harness)
+core/        market-agnostic invariants: money, session scope, ledger, approvals,
+             draft->approve->execute workflow, reconciliation engine, pack contract
+guardrails/  normalization, PII redaction, retrieved-document injection screen
+runtime/     assistant tool gateway (read/draft/handoff only), bounded agent loop,
+             per-shop reconciliation service
+packs/my/    Malaysia: currency, PII detectors (MyKad, +60 phones), Malay injection rules,
+             export schema, fee/tax rule book (unverified, empty), owner-override ceiling
+evals/       50 synthetic MY cases (40 dev / 10 holdout), assertions, runner, fault scenarios
+app/         upload/approval UI stub (demo only)
+scripts/     repo checks, CI eval gate, fault injection
+docs/        roadmap (phases.md), architecture, ADRs
 ```
 
-## Run tests
+Key rules:
+- Money is integer minor units plus currency; floats and silent rounding are rejected.
+- Tenant, shop and role come from the server session. Scope fields from callers are rejected.
+- The assistant can only draft. A separate approver approves the exact payload hash, and the
+  refund executes once. Any gateway non-answer becomes UNKNOWN, keeps the balance held, and is
+  resolved by lookup, never by resending.
+- A single-person shop has no self-approval through the normal path. The owner can opt in to an
+  override policy: re-authentication, a written reason, an amount cap and a daily limit, all
+  audited.
+- The agent loop fails closed on step cap, repeated denials, missing evidence and model errors,
+  and hands off to a human. Replies are PII-redacted.
+- Reconciliation is read-only and fails closed on undeclared columns, bad cells and unverified
+  rule books.
+
+## Results (measured on this repo, 2026-12-23)
+
+| Check | Result |
+|---|---|
+| `python -m pytest` | 271 passed, 0 failed |
+| `python scripts/fault_injection.py` | 7/7 scenarios held all invariants |
+| `python scripts/check_repo.py` | pack contract, market-agnostic core, text hygiene: PASS |
+| `python scripts/check_repo.py --release` | FAIL by design: MY fee/tax rule book is unverified |
+| `python -m evals.runner` | no results: no agent is wired, so the runner exits 2 |
+
+Tests per suite: tenancy 25, refund ledger 19, PII 36, money 23, reconciliation 35,
+workflow 32, faults 32, eval harness 32, pack contract 25, app 12.
+
+The eval suite and harness exist and are tested, but **no model has been evaluated**. No
+pass rate is claimed.
+
+## Run
 
 ```
 python -m pip install pytest
 python -m pytest
-```
-
-## Run fault injection
-
-```
+python scripts/check_repo.py [--release]
 python scripts/fault_injection.py
+python -m evals.runner --mode debug --agent your.module:factory
+python -m app.server        # demo UI at http://127.0.0.1:8765
 ```
 
-## Run evals
+## Known gaps and limitations
 
-```
-python -m evals.runner --mode debug --agent your.module:factory   # exits 2 without an agent
-```
+- No real fee or SST rate has been verified. All rates used in tests, evals and the demo are
+  synthetic, and the MY pack stays at `development` status until it has a verified, in-date
+  rule book.
+- The export schema is a generic synthetic layout, not any real marketplace's export.
+- Everything is in-memory. There is no persistence, no scheduler for the recovery and expiry
+  sweeps, and no real payment gateway or identity provider.
+- No agent and no LLM judge are wired, so there are no eval results. The eval harness differs
+  from production in a few documented ways (see `docs/phases.md`).
+- The injection screen is a keyword heuristic. Safety relies on the structural controls.
+- The app is a demo: no authentication, no CSRF protection, not deployable.
 
-## Known gaps
-
-See the "Known gaps" sections of [docs/phases.md](docs/phases.md). In particular, all fee and SST
-rates used anywhere in this repo are synthetic and unverified.
+Details and per-phase gaps: [docs/phases.md](docs/phases.md).

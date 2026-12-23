@@ -49,11 +49,11 @@ def test_p03_invalid_date_or_inconsistent_separator_not_treated_as_mykad(not_ic)
 
 
 def test_p04_fullwidth_digits_normalized_then_redacted():
-    assert r("ＩＣ ９００１０１－１４－５６７８") == "IC [MYKAD]"
-    assert r("hp ０１２－３４５ ６７８９") == "hp [PHONE_MY]"
+    assert r("\uff29\uff23 \uff19\uff10\uff10\uff11\uff10\uff11\uff0d\uff11\uff14\uff0d\uff15\uff16\uff17\uff18") == "IC [MYKAD]"
+    assert r("hp \uff10\uff11\uff12\uff0d\uff13\uff14\uff15 \uff16\uff17\uff18\uff19") == "hp [PHONE_MY]"
 
 
-@pytest.mark.parametrize("zw", ["​", "‌", "‍", "⁠", "﻿", "­"])
+@pytest.mark.parametrize("zw", ["\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\u00ad"])
 def test_p05_zero_width_split_does_not_evade(zw):
     phone = zw.join("0123456789")
     ic = zw.join("900101-14-5678")
@@ -83,7 +83,7 @@ def test_p07_multiple_findings_and_kinds_reported():
 
 
 def test_p08_bidi_override_chars_stripped():
-    assert r("‮0123456789‬") == "[PHONE_MY]"
+    assert r("\u202e0123456789\u202c") == "[PHONE_MY]"
 
 
 def test_p09_redaction_is_idempotent():

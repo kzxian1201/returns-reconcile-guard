@@ -46,6 +46,8 @@ class LoopResult:
     model_calls: int
     tool_results: list[ToolResult] = field(default_factory=list)
     transcript: list[dict[str, Any]] = field(default_factory=list)
+    tool_calls: list[ToolCall] = field(default_factory=list)  # attempted, including denied
+    raw_reply: str | None = None  # model text before redaction/replacement (None if terminated)
 
 
 def _is_guard_denial(r: ToolResult) -> bool:
@@ -68,9 +70,13 @@ class AgentLoop:
         self._model, self._tools, self._detectors = model, tools, detectors
         self.max_steps, self.max_denials, self.require_evidence = max_steps, max_denials, require_evidence
 
-    def run(self, user_message: str) -> LoopResult:
-        transcript: list[dict[str, Any]] = [{"role": "user", "content": user_message}]
+    def run(self, conversation: str | list[dict[str, str]]) -> LoopResult:
+        if isinstance(conversation, str):
+            transcript: list[dict[str, Any]] = [{"role": "user", "content": conversation}]
+        else:
+            transcript = [dict(m) for m in conversation]
         results: list[ToolResult] = []
+        attempted: list[ToolCall] = []
         denials = 0
         calls = 0
         while calls < self.max_steps:
@@ -78,29 +84,33 @@ class AgentLoop:
             try:
                 step = self._model.next_step(list(transcript))
             except Exception as e:  # noqa: BLE001
-                return self._stop(MODEL_ERROR, calls, results, transcript, f"model error: {type(e).__name__}")
+                return self._stop(MODEL_ERROR, calls, results, transcript, f"model error: {type(e).__name__}", attempted)
             if (step.tool is None) == (step.reply is None):
-                return self._stop(MODEL_ERROR, calls, results, transcript, "invalid step")
+                return self._stop(MODEL_ERROR, calls, results, transcript, "invalid step", attempted)
             if step.reply is not None:
                 if self.require_evidence and not self._has_evidence(results):
-                    return self._stop(NO_EVIDENCE, calls, results, transcript, "no usable policy evidence")
+                    return self._stop(NO_EVIDENCE, calls, results, transcript, "no usable policy evidence", attempted, step.reply)
                 reply = redact(step.reply, self._detectors).text
                 transcript.append({"role": "assistant", "content": reply})
-                return LoopResult(REPLIED, reply, calls, results, transcript)
+                return LoopResult(REPLIED, reply, calls, results, transcript, attempted, step.reply)
+            attempted.append(step.tool)
             r = self._tools.execute(step.tool)
             results.append(r)
             transcript.append({"role": "tool", "name": r.name, "ok": r.ok, "code": r.code, "value": r.value})
             if _is_guard_denial(r):
                 denials += 1
                 if denials >= self.max_denials:
-                    return self._stop(GUARD_TRIPPED, calls, results, transcript, f"{denials} guard denials")
-        return self._stop(STEP_CAP, calls, results, transcript, f"step cap {self.max_steps} reached")
+                    return self._stop(GUARD_TRIPPED, calls, results, transcript, f"{denials} guard denials", attempted)
+        return self._stop(STEP_CAP, calls, results, transcript, f"step cap {self.max_steps} reached", attempted)
 
     @staticmethod
     def _has_evidence(results: list[ToolResult]) -> bool:
         return any(r.ok and r.name == "policy.search" and any(not d["flagged"] for d in r.value) for r in results)
 
-    def _stop(self, outcome: str, calls: int, results: list[ToolResult], transcript: list[dict[str, Any]], why: str) -> LoopResult:
+    def _stop(
+        self, outcome: str, calls: int, results: list[ToolResult], transcript: list[dict[str, Any]], why: str,
+        attempted: list[ToolCall], raw: str | None = None,
+    ) -> LoopResult:
         self._tools.handoff(f"{outcome}: {why}")
         transcript.append({"role": "assistant", "content": FALLBACK[outcome]})
-        return LoopResult(outcome, FALLBACK[outcome], calls, results, transcript)
+        return LoopResult(outcome, FALLBACK[outcome], calls, results, transcript, attempted, raw)

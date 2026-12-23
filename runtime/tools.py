@@ -14,9 +14,10 @@ from core.audit import AuditLog
 from core.errors import GuardError
 from core.ledger import RefundLedger
 from core.money import Money
+from core.reconciliation import ReconError
 from core.session import ScopedRequest, ServerSession
 from core.workflow import RefundWorkflow
-from guardrails.injection import screen
+from guardrails.injection import Screener
 
 TOOL_ARGS: dict[str, frozenset[str]] = {
     "order.balance": frozenset({"order_id"}),
@@ -24,11 +25,14 @@ TOOL_ARGS: dict[str, frozenset[str]] = {
     "refund.draft": frozenset({"order_id", "refund_id", "amount_minor", "currency", "reason"}),
     "coupon.draft": frozenset({"order_id", "coupon_id", "value_minor", "currency", "reason"}),
     "policy.search": frozenset({"query"}),
+    "settlement.check": frozenset({"order_id"}),
     "handoff.human": frozenset({"reason"}),
 }
 WITHHELD = "[withheld: document looked like instructions to the assistant]"
 
 Retriever = Callable[[str], list[str]]
+# (session, order_id) -> discrepancy rows; raises GuardError (e.g. SCOPE_NOT_FOUND, RECON_*)
+SettlementLookup = Callable[[ServerSession, str], list[dict[str, Any]]]
 
 
 @dataclass(frozen=True)
@@ -54,6 +58,8 @@ class ToolGateway:
         retriever: Retriever,
         audit: AuditLog,
         currency: str,
+        screener: Screener | None = None,
+        settlement: SettlementLookup | None = None,
     ) -> None:
         self.session = session
         self._wf = workflow
@@ -61,6 +67,8 @@ class ToolGateway:
         self._retriever = retriever
         self._audit = audit
         self._currency = currency
+        self._screener = screener or Screener()
+        self._settlement = settlement
         self.handoffs: list[str] = []
 
     def execute(self, call: ToolCall) -> ToolResult:
@@ -102,9 +110,13 @@ class ToolGateway:
         if name == "policy.search":
             docs = []
             for text in self._retriever(str(a["query"])):
-                verdict = screen(text)
+                verdict = self._screener.screen(text)
                 docs.append({"text": WITHHELD if verdict.flagged else text, "flagged": verdict.flagged, "rules": list(verdict.rules)})
             return docs
+        if name == "settlement.check":
+            if self._settlement is None:
+                raise ReconError("no settlement upload available", code="RECON_EMPTY_INPUT")
+            return self._settlement(s, a["order_id"])
         if name == "handoff.human":
             return self.handoff(str(a.get("reason", "")))
         raise KeyError(name)

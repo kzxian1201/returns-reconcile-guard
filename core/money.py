@@ -8,15 +8,9 @@ from decimal import Decimal
 
 from core.errors import MoneyError
 
-# ISO 4217 minor-unit exponents: the active market currency plus a few common
-# foreign currencies (needed to detect cross-currency input). Additional market
-# packs register their currency via register_currency(); core is not edited.
-_EXPONENTS: dict[str, int] = {
-    "MYR": 2,
-    "USD": 2,
-    "EUR": 2,
-    "JPY": 0,
-}
+# ISO 4217 minor-unit exponents. Core ships none: each market pack registers its
+# currency (core.packs.load_pack), so core stays market-agnostic.
+_EXPONENTS: dict[str, int] = {}
 
 _CODE_RE = re.compile(r"^[A-Z]{3}$")
 
@@ -59,7 +53,7 @@ class Money:
     def parse(cls, amount: str | Decimal, currency: str) -> Money:
         """Parse a decimal string (or exact Decimal) without rounding.
 
-        "12.30" MYR -> 1230. "12.345" MYR raises (no silent rounding).
+        "12.30" (2-decimal currency) -> 1230. "12.345" raises (no silent rounding).
         Thousands separators "," are accepted only in canonical 3-digit groups.
         """
         if isinstance(amount, float) or isinstance(amount, bool):

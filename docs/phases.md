@@ -68,26 +68,44 @@ Known Phase 3 gaps:
 
 - [x] `core/workflow.py` `RefundWorkflow`: `draft_refund` / `draft_coupon` reserve balance (refunds) and create an approval bound to the payload hash. Drafting is idempotent per id; reusing an id with a different payload is `DRAFT_ID_REUSED`. If approval creation fails, the reservation is cancelled (compensation).
 - [x] `approve(session, approval_id, seen_payload_hash)`: approver role only, approver != drafter, same shop, hash must equal what the approver was shown; execution runs exactly once (refund via gateway, coupon via issuer). `reject` and expiry release the reserved balance.
-- [x] Owner-override constraint (documented in `core/workflow.py`): an owner may approve a draft from staff or the assistant, never their own. Single-person shops have no self-approval path; an audited alternative is still to be designed.
+- [x] Separate approver is the default: an owner may approve a draft from staff or the assistant, never their own through `approve()`.
+- [x] Explicit owner-override policy for single-person shops (`OwnerOverridePolicy`, `RefundWorkflow.owner_override_approve`): off by default; enabled only by the owner; requires a single-use re-authentication token (bound to actor/tenant/shop, max age <= 15 min), a written reason, an amount cap no higher than the pack ceiling (`packs/my/policy.json`, a product default, not a legal requirement), and a daily limit. Each use is recorded in the audit log and an override log. Assistant-drafted refunds still use the normal approval path.
+- [x] `sweep_expired`: expires overdue PENDING approvals and releases their reservations.
 - [x] Ledger hardening: any gateway exception (not only timeouts) records UNKNOWN and keeps the balance held. `in_flight()` lists stale IN_FLIGHT refunds and `recover_in_flight()` moves them to UNKNOWN and resolves by lookup on the same key, never by re-sending; fresh IN_FLIGHT refunds are left alone.
 - [x] `runtime/tools.py` `ToolGateway`: the assistant's tools are read, draft, policy search and handoff only. There is no execute/approve/issue tool. Scope fields are rejected before the per-tool argument allow-list.
 - [x] `guardrails/injection.py`: heuristic screen that withholds instruction-like retrieved documents (after NFKC + zero-width stripping). Defence in depth only.
 - [x] `runtime/loop.py` `AgentLoop`: bounded loop with fail-closed terminations (STEP_CAP, GUARD_TRIPPED, NO_EVIDENCE, MODEL_ERROR), each queuing a human handoff with a fixed reply; final replies are PII-redacted.
-- [x] `runtime/faults.py` + `scripts/fault_injection.py`: gateway timeout, connection reset, process crash mid-call, empty retrieval, prompt injection, step cap, PII in model output. Negative controls in the F-suite show the checks fail when the guard is removed.
+- [x] `evals/faults.py` (moved from `runtime/` in Phase 5: it is test tooling, not runtime) + `scripts/fault_injection.py`: gateway timeout, connection reset, process crash mid-call, empty retrieval, prompt injection, step cap, PII in model output. Negative controls in the F-suite show the checks fail when the guard is removed.
 
 Known Phase 4 gaps:
 - Everything is in-memory with process-local locks; there is no persistent store, so "process crash" is simulated within one process.
-- The recovery sweep must be triggered by a caller; no scheduler exists.
+- The recovery and expiry sweeps must be triggered by a caller; no scheduler exists.
+- Re-authentication is an in-memory token service; a real deployment must back it with the identity provider (password/2FA prompt).
 - Coupon issuance has no ledger: a FAILED issue is recorded but not reconciled or retried.
 - The injection screen is a keyword heuristic and is known to miss paraphrased injections (see `test_f10`); safety relies on the structural controls.
-- `evals/world.py` still has its own eval-only tool executor; it should be switched to `runtime.tools.ToolGateway` so evals exercise the production tool surface.
 - `NO_EVIDENCE` only applies when the caller sets `require_evidence=True`; deciding which questions need policy evidence (routing) is not implemented.
 
-## Phase 5 checklist: pack contract and delivery readiness
+## Phase 5 (done for MY, development status): pack contract and delivery readiness
 
-- [ ] `core/packs.py` loader + contract test run against every `packs/*/pack.json`.
-- [ ] CI check: forbidden marketplace/brand strings in `core/`.
-- [ ] CI check: block packs whose rule book is unverified or expired (`packs/my/fees.json` is currently `verified: false`).
-- [ ] Adding a second market must be possible as a new `packs/<id>/` directory with zero edits to `core/` (CI diff check). Not planned until MY is complete.
-- [ ] English README with measured eval results and known gaps.
-- [ ] Minimal upload + approval UI (`app/`).
+- [x] Locale data moved out of market-agnostic code: core ships no currencies (packs call `register_currency`); Malay injection rules live in `packs/my/injection.py` and are passed to `guardrails.injection.Screener`.
+- [x] `core/packs.py`: `load_manifest` / `load_pack` / `contract_violations` / `release_blockers`. Required keys, `pack_id` == directory name, ISO codes, status in {development, active}, code references resolvable, schema/rule book/policy files load, rule book currency matches, pack rule book must not be synthetic. An `active` pack with any release blocker is a contract violation.
+- [x] `scripts/check_repo.py` (C-suite tests it on planted violations in a temp copy):
+  - pack contract for every `packs/*/`;
+  - no brand, country, currency, ID-document, calling-code or Malay strings and no `packs` imports in `core/`, `guardrails/`, `runtime/`;
+  - text hygiene: ASCII-only Python, no non-English scripts, no raw invisible characters, no archives/.env files;
+  - `--release`: fails on unverified, synthetic, sourceless, empty or expired fee rule books and non-active packs. The MY pack is `development` because its rule book is unverified, so `--release` currently fails by design.
+- [x] Evals run on production boundaries: `evals/world.py` loads the MY pack via `load_pack`, uses `ToolGateway` + `RefundWorkflow` + `runtime.recon_service.ReconService`, and `evals/runner.py` runs every case through `AgentLoop` (single-turn agents are adapted). `no_pii_in_reply` checks the raw model text and the delivered reply.
+- [x] `app/server.py`: stdlib upload/approval UI stub (A-suite). Demo users only, in-memory, fake gateway, synthetic rules banner.
+- [x] README with measured test/fault results and explicit "no eval results" status.
+- [ ] Second market as a new `packs/<id>/` with zero `core/` edits (CI diff check). Not planned until MY is complete.
+
+Remaining eval harness delta (evals vs production):
+- Settlement checks use the synthetic test rule book; production refuses to reconcile with the unverified MY rule book.
+- Retrieved documents are also given to single-turn agents up front (screened with the same pack screener); production agents use `policy.search`.
+- Prior refunds in case worlds are seeded through the ledger directly, not via the workflow.
+- Per-case `runtime.require_evidence` stands in for the missing question router.
+
+Known Phase 5 gaps:
+- No agent and no LLM judge are wired, so there are no eval results.
+- The app is not authenticated, has no CSRF tokens, and is not deployable.
+- Brand/locale checks are word lists; they catch accidents, not deliberate obfuscation.

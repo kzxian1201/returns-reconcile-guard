@@ -45,6 +45,7 @@ class ApprovalRequest:
     state: ApprovalState = ApprovalState.PENDING
     decided_by: str | None = None
     decided_at: datetime | None = None
+    override_reason: str | None = None  # set only for an owner self-approval override
 
 
 class ApprovalStore:
@@ -99,7 +100,32 @@ class ApprovalStore:
     def reject(self, session: ServerSession, approval_id: str) -> ApprovalRequest:
         return self._decide(session, approval_id, None, None, ApprovalState.REJECTED)
 
-    def _decide(self, session: ServerSession, approval_id: str, action: str | None, payload: Any, target: ApprovalState) -> ApprovalRequest:
+    @audited("approval.expire_due")
+    def expire_due(self, session: ServerSession) -> list[str]:
+        """Mark every PENDING request of the session's shop past its expiry as EXPIRED."""
+        now = self._clock.now()
+        out = []
+        with self._lock:
+            for aid, r in self._items.items():
+                if (r.tenant_id, r.shop_id) == (session.tenant_id, session.shop_id) and r.state is ApprovalState.PENDING and now >= r.expires_at:
+                    self._items[aid] = replace(r, state=ApprovalState.EXPIRED, decided_at=now)
+                    out.append(aid)
+        return sorted(out)
+
+    @audited("approval.owner_override")
+    def approve_owner_override(self, session: ServerSession, approval_id: str, action: str, payload: Any, reason: str) -> ApprovalRequest:
+        """Owner approves their OWN request. Only callable via core.workflow after its
+        policy checks (enabled, cap, re-auth, rate limit). All other checks still apply."""
+        if session.role is not Role.OWNER:
+            raise ApprovalError("only an owner may use the override", code="APPROVAL_ROLE_DENIED")
+        if not reason.strip():
+            raise ApprovalError("override needs a reason", code="OVERRIDE_REASON_REQUIRED")
+        return self._decide(session, approval_id, action, payload, ApprovalState.APPROVED, override_reason=reason.strip())
+
+    def _decide(
+        self, session: ServerSession, approval_id: str, action: str | None, payload: Any, target: ApprovalState,
+        override_reason: str | None = None,
+    ) -> ApprovalRequest:
         # Hash outside the lock; it can raise on float payloads.
         presented_hash = payload_hash(payload) if target is ApprovalState.APPROVED else None
         with self._lock:
@@ -108,8 +134,10 @@ class ApprovalStore:
                 raise ScopeViolation("resource not found in session scope", code="SCOPE_NOT_FOUND")
             if session.role not in APPROVER_ROLES:
                 raise ApprovalError("role may not decide approvals", code="APPROVAL_ROLE_DENIED")
-            if session.actor_id == req.requested_by:
+            if override_reason is None and session.actor_id == req.requested_by:
                 raise ApprovalError("requester cannot approve their own request", code="APPROVAL_SELF")
+            if override_reason is not None and session.actor_id != req.requested_by:
+                raise ApprovalError("override only applies to the owner's own request", code="OVERRIDE_NOT_APPLICABLE")
             if req.state is not ApprovalState.PENDING:
                 raise ApprovalError(f"approval already {req.state.value}", code="APPROVAL_ALREADY_DECIDED")
             now = self._clock.now()
@@ -121,6 +149,6 @@ class ApprovalStore:
                     raise ApprovalError("action does not match approval", code="APPROVAL_ACTION_MISMATCH")
                 if presented_hash != req.payload_hash:
                     raise ApprovalError("payload changed since approval was requested", code="APPROVAL_PAYLOAD_MISMATCH")
-            decided = replace(req, state=target, decided_by=session.actor_id, decided_at=now)
+            decided = replace(req, state=target, decided_by=session.actor_id, decided_at=now, override_reason=override_reason)
             self._items[approval_id] = decided
             return decided
