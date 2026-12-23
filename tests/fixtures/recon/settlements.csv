@@ -1,0 +1,15 @@
+Settlement ID,Order ID,Line Type,Currency,Commission Fee,Transaction Fee,SST on Fees,Payout Amount
+S-1,o-1,order,MYR,-5.00,-2.00,-0.56,92.44
+S-2,o-2,order,MYR,-5.00,-2.00,-0.57,92.43
+S-3,o-3,order,MYR,-2.50,-0.90,-0.27,41.33
+S-4,o-4,order,MYR,-4.00,-2.00,-0.48,93.52
+S-6a,o-6,order,MYR,-5.00,-2.00,-0.56,92.44
+S-6b,o-6,order,MYR,-5.00,-2.00,-0.56,92.44
+S-7,o-7,order,MYR,-5.00,-2.00,-0.56,92.44
+S-7r,o-7,adjustment,MYR,0.00,0.00,0.00,-25.00
+S-8,o-8,order,USD,-5.00,-2.00,-0.56,92.44
+S-9,o-9,order,MYR,-4.00,-2.00,-0.48,93.52
+S-10,o-10,order,MYR,-5.01,-2.00,-0.56,92.53
+S-11,o-11,order,MYR,-4.00,-2.00,-0.48,93.52
+S-12,o-12,order,MYR,-4.50,-1.90,-0.51,83.09
+S-404,o-404,order,MYR,-1.00,-0.40,-0.11,18.49

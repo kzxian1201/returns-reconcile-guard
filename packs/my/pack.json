@@ -1,0 +1,9 @@
+{
+  "pack_id": "my",
+  "country": "MY",
+  "currency": "MYR",
+  "status": "active",
+  "pii_detectors": "packs.my.pii:detectors",
+  "fee_config": "fees.json",
+  "recon_schema": "recon_schema.json"
+}

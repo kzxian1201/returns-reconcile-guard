@@ -1,0 +1,27 @@
+{
+  "_comment": "Synthetic, generic marketplace export layout for Malaysia. Not copied from any real marketplace. Fees are exported as negative numbers (negate: true).",
+  "orders": {
+    "columns": [
+      {"source": "Order ID", "field": "order_id", "type": "str"},
+      {"source": "Order Date", "field": "order_date", "type": "date"},
+      {"source": "Currency", "field": "currency", "type": "currency"},
+      {"source": "Item Subtotal", "field": "item_subtotal", "type": "money"},
+      {"source": "Buyer Shipping Fee", "field": "shipping_fee_buyer", "type": "money", "required": false},
+      {"source": "Seller Voucher", "field": "seller_voucher", "type": "money", "required": false},
+      {"source": "Platform Voucher", "field": "platform_voucher", "type": "money", "required": false},
+      {"source": "Refund Amount", "field": "refund_amount", "type": "money", "required": false}
+    ]
+  },
+  "settlements": {
+    "columns": [
+      {"source": "Settlement ID", "field": "settlement_id", "type": "str"},
+      {"source": "Order ID", "field": "order_id", "type": "str"},
+      {"source": "Line Type", "field": "line_type", "type": "line_type"},
+      {"source": "Currency", "field": "currency", "type": "currency"},
+      {"source": "Commission Fee", "field": "commission_fee", "type": "money", "required": false, "negate": true},
+      {"source": "Transaction Fee", "field": "transaction_fee", "type": "money", "required": false, "negate": true},
+      {"source": "SST on Fees", "field": "service_tax", "type": "money", "required": false, "negate": true},
+      {"source": "Payout Amount", "field": "payout_amount", "type": "money"}
+    ]
+  }
+}

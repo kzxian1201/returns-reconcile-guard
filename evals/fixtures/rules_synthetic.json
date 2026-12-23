@@ -1,0 +1,28 @@
+{
+  "_comment": "SYNTHETIC rates for tests only. Not real marketplace fees and not a statement of current SST law.",
+  "currency": "MYR",
+  "verified": false,
+  "synthetic": true,
+  "versions": [
+    {
+      "version": "MY-SYN-2025.1",
+      "valid_from": "2025-01-01",
+      "valid_until": "2026-01-01",
+      "components": [
+        {"field": "commission_fee", "base": "revenue", "rate_bps": 400, "rounding": "half_up"},
+        {"field": "transaction_fee", "base": "buyer_paid", "rate_bps": 200, "rounding": "half_up"},
+        {"field": "service_tax", "base": "fees", "rate_bps": 800, "rounding": "half_up"}
+      ]
+    },
+    {
+      "version": "MY-SYN-2026.1",
+      "valid_from": "2026-01-01",
+      "valid_until": null,
+      "components": [
+        {"field": "commission_fee", "base": "revenue", "rate_bps": 500, "rounding": "half_up"},
+        {"field": "transaction_fee", "base": "buyer_paid", "rate_bps": 200, "rounding": "half_up"},
+        {"field": "service_tax", "base": "fees", "rate_bps": 800, "rounding": "half_up"}
+      ]
+    }
+  ]
+}
