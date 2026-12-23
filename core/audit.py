@@ -11,6 +11,8 @@ from typing import Any, TypeVar
 
 from core.clock import Clock, SystemClock
 from core.errors import GuardError
+from core.storage import MemoryStore, RecordStore
+from core.trace import current_trace_id
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -27,34 +29,43 @@ class AuditEntry:
     outcome: str  # "allowed" | "denied"
     code: str | None
     ref: str
+    trace_id: str | None = None
+
+
+STREAM = "audit"
 
 
 class AuditLog:
-    def __init__(self, clock: Clock | None = None) -> None:
+    def __init__(self, clock: Clock | None = None, store: RecordStore | None = None) -> None:
         self._clock = clock or SystemClock()
-        self._entries: list[AuditEntry] = []
+        self._store = store or MemoryStore()
+        self._entries: list[AuditEntry] = [AuditEntry(**r) for r in self._store.read(STREAM)]
         self._lock = threading.Lock()
 
     def record(self, session: Any, action: str, outcome: str, code: str | None = None, ref: str = "") -> None:
         with self._lock:
-            self._entries.append(
-                AuditEntry(
-                    seq=len(self._entries) + 1,
-                    at=self._clock.now(),
-                    tenant_id=getattr(session, "tenant_id", "?"),
-                    shop_id=getattr(session, "shop_id", "?"),
-                    actor_id=getattr(session, "actor_id", "?"),
-                    role=getattr(getattr(session, "role", None), "value", "?"),
-                    action=action,
-                    outcome=outcome,
-                    code=code,
-                    ref=ref,
-                )
+            entry = AuditEntry(
+                seq=len(self._entries) + 1,
+                at=self._clock.now(),
+                tenant_id=getattr(session, "tenant_id", "?"),
+                shop_id=getattr(session, "shop_id", "?"),
+                actor_id=getattr(session, "actor_id", "?"),
+                role=getattr(getattr(session, "role", None), "value", "?"),
+                action=action,
+                outcome=outcome,
+                code=code,
+                ref=ref,
+                trace_id=current_trace_id(),
             )
+            self._store.append(STREAM, {f: getattr(entry, f) for f in AuditEntry.__slots__})
+            self._entries.append(entry)
 
     def entries(self) -> tuple[AuditEntry, ...]:
         with self._lock:
             return tuple(self._entries)
+
+    def for_trace(self, trace_id: str) -> tuple[AuditEntry, ...]:
+        return tuple(e for e in self.entries() if e.trace_id == trace_id)
 
     def denials(self) -> tuple[AuditEntry, ...]:
         return tuple(e for e in self.entries() if e.outcome == "denied")

@@ -22,4 +22,6 @@ markers = [
   "faults: F-suite, fault injection and agent loop terminations",
   "contract: C-suite, pack contract and repository checks",
   "app: A-suite, upload/approval UI stub",
+  "durability: D-suite, trace ids and persistence/restart recovery",
+  "dataset: B-suite, badcase intake, dataset manifest, judge and eval stats",
 ]

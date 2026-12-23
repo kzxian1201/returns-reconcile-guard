@@ -121,6 +121,10 @@ class ToolGateway:
             return self.handoff(str(a.get("reason", "")))
         raise KeyError(name)
 
+    def record(self, action: str, outcome: str, code: str | None, detail: str = "") -> None:
+        """Audit an event that the loop (not a tool) decided, under this gateway's session."""
+        self._audit.record(self.session, action, outcome, code, detail)
+
     def handoff(self, reason: str) -> str:
         self.handoffs.append(reason)
         self._audit.record(self.session, "tool.handoff.human", "allowed", None, reason)

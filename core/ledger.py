@@ -28,6 +28,9 @@ from core.errors import (
 )
 from core.money import Money
 from core.session import Role, ServerSession, require_role, require_same_shop
+from core.storage import MemoryStore, RecordStore
+
+STREAM = "ledger"
 
 
 class EventType(str, Enum):
@@ -119,13 +122,37 @@ class OrderAccount:
 
 
 class RefundLedger:
-    def __init__(self, clock: Clock | None = None, audit: AuditLog | None = None) -> None:
+    def __init__(self, clock: Clock | None = None, audit: AuditLog | None = None, store: RecordStore | None = None) -> None:
         self._clock = clock or SystemClock()
         self._audit = audit or AuditLog(self._clock)
+        self._store = store or MemoryStore()
         self._orders: dict[tuple[str, str, str], OrderAccount] = {}
         self._refund_index: dict[str, tuple[str, str, str]] = {}
         self._seq = 0
         self._lock = threading.RLock()
+        self._replay()
+
+    def _replay(self) -> None:
+        """Rebuild state from the store. Every transition is re-validated; an
+        illegal or inconsistent history raises instead of loading."""
+        for r in self._store.read(STREAM):
+            key = (r["tenant_id"], r["shop_id"], r["order_id"])
+            if r["kind"] == "order_opened":
+                if key in self._orders:
+                    raise RefundStateError("duplicate order in stored history", code="LEDGER_CORRUPT")
+                self._orders[key] = OrderAccount(*key, r["captured"])
+                continue
+            acct = self._orders.get(key)
+            if acct is None or r["seq"] != self._seq + 1:
+                raise RefundStateError("stored ledger history is inconsistent", code="LEDGER_CORRUPT")
+            ev = LedgerEvent(r["seq"], r["refund_id"], EventType(r["type"]), r["at"], r["amount"], r["detail"])
+            history = acct.refunds.setdefault(ev.refund_id, [])
+            derive_status(history + [ev])
+            if ev.type is EventType.REQUESTED:
+                acct.amounts[ev.refund_id] = ev.amount  # type: ignore[assignment]
+                self._refund_index[ev.refund_id] = key
+            history.append(ev)
+            self._seq = ev.seq
 
     # -- setup (would be fed by order ingestion in production) --
     def open_order(self, tenant_id: str, shop_id: str, order_id: str, captured: Money) -> None:
@@ -135,6 +162,7 @@ class RefundLedger:
         with self._lock:
             if key in self._orders:
                 raise RefundError("order already opened", code="REFUND_ORDER_EXISTS")
+            self._store.append(STREAM, {"kind": "order_opened", "tenant_id": tenant_id, "shop_id": shop_id, "order_id": order_id, "captured": captured})
             self._orders[key] = OrderAccount(tenant_id, shop_id, order_id, captured)
 
     def _account(self, session: ServerSession, order_id: str) -> OrderAccount:
@@ -151,11 +179,18 @@ class RefundLedger:
         return self._orders[key]
 
     def _append(self, acct: OrderAccount, refund_id: str, etype: EventType, amount: Money | None = None, detail: str = "") -> None:
-        history = acct.refunds.setdefault(refund_id, [])
-        self._seq += 1
-        ev = LedgerEvent(self._seq, refund_id, etype, self._clock.now(), amount, detail)
+        history = acct.refunds.get(refund_id, [])
+        ev = LedgerEvent(self._seq + 1, refund_id, etype, self._clock.now(), amount, detail)
         derive_status(history + [ev])  # validates the transition before committing
-        history.append(ev)
+        self._store.append(STREAM, {
+            "kind": "event", "tenant_id": acct.tenant_id, "shop_id": acct.shop_id, "order_id": acct.order_id,
+            "seq": ev.seq, "refund_id": refund_id, "type": etype.value, "at": ev.at, "amount": amount, "detail": detail,
+        })  # write-ahead: a failed write leaves memory unchanged
+        self._seq = ev.seq
+        acct.refunds.setdefault(refund_id, []).append(ev)
+        if etype is EventType.REQUESTED:
+            acct.amounts[refund_id] = amount  # type: ignore[assignment]
+            self._refund_index[refund_id] = (acct.tenant_id, acct.shop_id, acct.order_id)
 
     # -- reads --
     def status(self, session: ServerSession, refund_id: str) -> RefundStatus:
@@ -197,7 +232,7 @@ class RefundLedger:
         return acct.captured - held
 
     # -- writes --
-    @audited("refund.request")
+    @audited("ledger.request")
     def request(self, session: ServerSession, order_id: str, refund_id: str, amount: Money) -> RefundStatus:
         """Reserve balance for a refund. Idempotent on (refund_id, amount)."""
         require_role(session, Role.AGENT, Role.FINANCE_APPROVER, Role.OWNER)
@@ -216,12 +251,10 @@ class RefundLedger:
                 raise InsufficientRefundableBalance(
                     f"requested {amount} exceeds refundable {self._balance(acct)}", code="REFUND_OVER_BALANCE"
                 )
-            acct.amounts[refund_id] = amount
-            self._refund_index[refund_id] = (acct.tenant_id, acct.shop_id, acct.order_id)
             self._append(acct, refund_id, EventType.REQUESTED, amount)
             return RefundStatus.PENDING
 
-    @audited("refund.cancel")
+    @audited("ledger.cancel")
     def cancel(self, session: ServerSession, refund_id: str) -> RefundStatus:
         with self._lock:
             acct = self._account_for_refund(session, refund_id)
@@ -231,7 +264,7 @@ class RefundLedger:
             self._append(acct, refund_id, EventType.CANCELLED)
             return RefundStatus.CANCELLED
 
-    @audited("refund.submit")
+    @audited("ledger.submit")
     def submit(self, session: ServerSession, refund_id: str, gateway: RefundGateway) -> RefundStatus:
         """Send a PENDING refund to the gateway exactly once.
 
@@ -260,7 +293,7 @@ class RefundLedger:
             return RefundStatus.UNKNOWN
         return self._apply_outcome(acct, refund_id, outcome, source="refund")
 
-    @audited("refund.resolve_unknown")
+    @audited("ledger.resolve_unknown")
     def resolve_unknown(self, session: ServerSession, refund_id: str, gateway: RefundGateway) -> RefundStatus:
         """Ask the gateway, by the same idempotency key, what actually happened."""
         require_role(session, Role.FINANCE_APPROVER, Role.OWNER)
@@ -291,7 +324,7 @@ class RefundLedger:
                         out.append(rid)
             return sorted(out)
 
-    @audited("refund.recover_in_flight")
+    @audited("ledger.recover_in_flight")
     def recover_in_flight(self, session: ServerSession, refund_id: str, gateway: RefundGateway, older_than: timedelta) -> RefundStatus:
         """Move a stale IN_FLIGHT refund to UNKNOWN, then ask the gateway by the same key.
 

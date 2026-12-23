@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import secrets
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Any, Protocol
@@ -48,6 +48,8 @@ from core.errors import ApprovalError, GuardError, RefundError, ScopeViolation
 from core.ledger import RefundGateway, RefundLedger, RefundStatus
 from core.money import Money
 from core.session import Role, ServerSession, require_role
+from core.storage import MemoryStore, RecordStore
+from core.trace import current_trace_id
 
 REFUND_ACTION = "refund.execute"
 COUPON_ACTION = "coupon.issue"
@@ -79,6 +81,7 @@ class Draft:
     payload: dict[str, Any]
     payload_hash: str
     requested_by: str
+    origin_trace_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -173,6 +176,7 @@ class RefundWorkflow:
         clock: Clock | None = None,
         reauth: ReauthService | None = None,
         override_ceiling: Money | None = None,
+        store: RecordStore | None = None,
     ) -> None:
         self._ledger = ledger
         self._approvals = approvals
@@ -188,6 +192,30 @@ class RefundWorkflow:
         self._override_policy: dict[tuple[str, str], OwnerOverridePolicy] = {}
         self._override_log: list[OverrideRecord] = []
         self._lock = threading.RLock()
+        self._records = store or MemoryStore()
+        self._replay()
+
+    # ---- persistence (write-ahead; see core/storage.py) ---------------------
+
+    def _replay(self) -> None:
+        for r in self._records.read("workflow.drafts"):
+            d = Draft(**{**r, "kind": DraftKind(r["kind"])})
+            self._drafts[d.approval_id] = d
+            self._by_subject[(d.tenant_id, d.shop_id, d.kind.value, d.subject_id)] = d.approval_id
+        for r in self._records.read("workflow.coupons"):
+            self._coupon_status[r["coupon_id"]] = CouponStatus(r["status"])
+        for r in self._records.read("workflow.override_policy"):
+            key = (r["tenant_id"], r["shop_id"])
+            if r["policy"] is None:
+                self._override_policy.pop(key, None)
+            else:
+                self._override_policy[key] = OwnerOverridePolicy(**r["policy"])
+        for r in self._records.read("workflow.overrides"):
+            self._override_log.append(OverrideRecord(**r))
+
+    def _set_coupon(self, coupon_id: str, status: CouponStatus) -> None:
+        self._records.append("workflow.coupons", {"coupon_id": coupon_id, "status": status.value})
+        self._coupon_status[coupon_id] = status
 
     @property
     def audit(self) -> AuditLog:
@@ -225,7 +253,7 @@ class RefundWorkflow:
             if existing:
                 return existing
             req = self._approvals.create(session, COUPON_ACTION, payload, DRAFT_TTL)
-            self._coupon_status[coupon_id] = CouponStatus.DRAFT
+            self._set_coupon(coupon_id, CouponStatus.DRAFT)
             return self._store(session, DraftKind.COUPON, req.approval_id, coupon_id, order_id, payload)
 
     def _existing(self, session: ServerSession, kind: DraftKind, subject_id: str, payload: dict[str, Any]) -> Draft | None:
@@ -238,7 +266,9 @@ class RefundWorkflow:
         return d  # idempotent retry of the same draft
 
     def _store(self, session: ServerSession, kind: DraftKind, aid: str, subject: str, order_id: str, payload: dict[str, Any]) -> Draft:
-        d = Draft(kind, aid, subject, session.tenant_id, session.shop_id, order_id, payload, payload_hash(payload), session.actor_id)
+        d = Draft(kind, aid, subject, session.tenant_id, session.shop_id, order_id, payload, payload_hash(payload), session.actor_id,
+                  current_trace_id())
+        self._records.append("workflow.drafts", {f.name: getattr(d, f.name) for f in fields(Draft)})
         self._drafts[aid] = d
         self._by_subject[(session.tenant_id, session.shop_id, kind.value, subject)] = aid
         return d
@@ -297,7 +327,7 @@ class RefundWorkflow:
         except Exception:  # noqa: BLE001 - issuer failure is recorded, never retried silently
             cs = CouponStatus.FAILED
         with self._lock:
-            self._coupon_status[d.subject_id] = cs
+            self._set_coupon(d.subject_id, cs)
         return Decision(approval_id, ApprovalState.APPROVED, coupon_status=cs)
 
     # ---- owner self-approval override (opt-in, single-person shops) -------
@@ -309,6 +339,7 @@ class RefundWorkflow:
         key = (session.tenant_id, session.shop_id)
         if policy is None:
             with self._lock:
+                self._records.append("workflow.override_policy", {"tenant_id": key[0], "shop_id": key[1], "policy": None})
                 self._override_policy.pop(key, None)
             return
         ceiling = self._override_ceiling
@@ -317,6 +348,8 @@ class RefundWorkflow:
         if policy.max_amount.currency != ceiling.currency or policy.max_amount > ceiling:
             raise ApprovalError(f"override cap must be <= pack ceiling {ceiling}", code="OVERRIDE_POLICY_INVALID")
         with self._lock:
+            self._records.append("workflow.override_policy", {"tenant_id": key[0], "shop_id": key[1], "policy": {
+                "max_amount": policy.max_amount, "max_per_day": policy.max_per_day, "reauth_max_age": policy.reauth_max_age}})
             self._override_policy[key] = policy
 
     def override_policy(self, session: ServerSession) -> OwnerOverridePolicy | None:
@@ -352,9 +385,9 @@ class RefundWorkflow:
                 raise ApprovalError("daily override limit reached", code="OVERRIDE_RATE_LIMITED")
             self._reauth.consume(session, reauth_token, policy.reauth_max_age)
             self._approvals.approve_owner_override(session, approval_id, action, d.payload, reason)
-            self._override_log.append(
-                OverrideRecord(approval_id, session.tenant_id, session.shop_id, session.actor_id, amount, reason.strip(), self._clock.now())
-            )
+            rec = OverrideRecord(approval_id, session.tenant_id, session.shop_id, session.actor_id, amount, reason.strip(), self._clock.now())
+            self._records.append("workflow.overrides", {f.name: getattr(rec, f.name) for f in fields(OverrideRecord)})
+            self._override_log.append(rec)
         return self._execute(session, d)
 
     @audited("workflow.reject")
@@ -386,7 +419,7 @@ class RefundWorkflow:
                 self._ledger.cancel(session, d.subject_id)
         else:
             with self._lock:
-                self._coupon_status[d.subject_id] = coupon_final
+                self._set_coupon(d.subject_id, coupon_final)
 
     # ---- follow-up on unknown outcomes ------------------------------------
 

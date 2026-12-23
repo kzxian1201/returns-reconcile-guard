@@ -43,6 +43,7 @@ from core.money import Money
 from core.packs import LoadedPack, load_pack
 from core.reconciliation import RuleBook, load_rulebook
 from core.session import Role, ServerSession
+from core.trace import trace_scope
 from core.workflow import RefundWorkflow
 from runtime.recon_service import ReconService
 
@@ -112,7 +113,12 @@ class App:
 
     # ---- routing -----------------------------------------------------------
     def handle(self, method: str, path: str, cookie: str | None, form: dict[str, str] | None = None) -> Response:
-        form = form or {}
+        """Each request runs under its own trace id, returned in the X-Trace-Id header."""
+        with trace_scope() as tid:
+            r = self._handle(method, path, cookie, form or {})
+        return Response(r.status, r.body, r.headers + (("X-Trace-Id", tid),))
+
+    def _handle(self, method: str, path: str, cookie: str | None, form: dict[str, str]) -> Response:
         if method == "GET" and path == "/":
             return self._login_page()
         if method == "POST" and path == "/login":
@@ -197,7 +203,8 @@ class App:
             items.append(
                 f"<section><h3>{e(d.kind.value)} {e(d.subject_id)} for order {e(d.order_id)}</h3>"
                 f"<pre>{e(payload)}</pre><p>Payload hash: <code>{e(d.payload_hash)}</code><br>"
-                f"Requested by {e(d.requested_by)} at {e(req.created_at.isoformat())}; expires {e(req.expires_at.isoformat())}</p>{buttons}</section>"
+                f"Requested by {e(d.requested_by)} at {e(req.created_at.isoformat())}; expires {e(req.expires_at.isoformat())}<br>"
+                f"Origin trace: <code>{e(d.origin_trace_id or 'none')}</code></p>{buttons}</section>"
             )
         body = notice + ("".join(items) or "<p>No pending approvals for this shop.</p>")
         return self._page(f"Approval queue - {s.shop_id}", body, s, status)

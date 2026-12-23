@@ -72,14 +72,14 @@ def test_r01_happy_path_status_derived_from_events(ledger, agent, approver):
     assert types == [EventType.REQUESTED, EventType.SUBMITTED, EventType.CONFIRMED]
     assert ledger.refundable_balance(agent, "o-1") == RM("60.00")
     assert [(e.action, e.outcome) for e in ledger.audit.entries()] == [
-        ("refund.request", "allowed"),
-        ("refund.submit", "allowed"),
+        ("ledger.request", "allowed"),
+        ("ledger.submit", "allowed"),
     ]
 
 
 def test_r02_over_refund_rejected(ledger, agent):
     ledger.request(agent, "o-1", "r-1", RM("70.00"))
-    with denied("REFUND_OVER_BALANCE", exc=InsufficientRefundableBalance, state=frozen(ledger), audit=ledger.audit, action="refund.request"):
+    with denied("REFUND_OVER_BALANCE", exc=InsufficientRefundableBalance, state=frozen(ledger), audit=ledger.audit, action="ledger.request"):
         ledger.request(agent, "o-1", "r-2", RM("30.01"))
     ledger.request(agent, "o-1", "r-2", RM("30.00"))
     assert ledger.refundable_balance(agent, "o-1") == RM("0.00")
@@ -99,7 +99,7 @@ def test_r04_unknown_cannot_be_resubmitted_no_double_charge(ledger, agent, appro
     gw = FakeGateway(script=["timeout", GatewayOutcome.CONFIRMED])
     ledger.request(agent, "o-1", "r-1", RM("80.00"))
     ledger.submit(approver, "r-1", gw)
-    with denied("REFUND_STATE_UNKNOWN", exc=RefundStateError, state=frozen(ledger, gw), audit=ledger.audit, action="refund.submit"):
+    with denied("REFUND_STATE_UNKNOWN", exc=RefundStateError, state=frozen(ledger, gw), audit=ledger.audit, action="ledger.submit"):
         ledger.submit(approver, "r-1", gw)
     assert len(gw.charges) == 1
 
@@ -148,9 +148,9 @@ def test_r09_terminal_states_are_final(ledger, agent, approver):
     gw = FakeGateway()
     ledger.request(agent, "o-1", "r-1", RM("10.00"))
     ledger.submit(approver, "r-1", gw)
-    with denied("REFUND_NOT_PENDING", exc=RefundStateError, state=frozen(ledger, gw), audit=ledger.audit, action="refund.submit"):
+    with denied("REFUND_NOT_PENDING", exc=RefundStateError, state=frozen(ledger, gw), audit=ledger.audit, action="ledger.submit"):
         ledger.submit(approver, "r-1", gw)
-    with denied("REFUND_NOT_PENDING", exc=RefundStateError, state=frozen(ledger, gw), audit=ledger.audit, action="refund.cancel"):
+    with denied("REFUND_NOT_PENDING", exc=RefundStateError, state=frozen(ledger, gw), audit=ledger.audit, action="ledger.cancel"):
         ledger.cancel(approver, "r-1")
     assert len(gw.charges) == 1
 
@@ -169,7 +169,7 @@ def test_r10_illegal_histories_rejected_by_replay():
 def test_r11_agent_role_cannot_move_money(ledger, agent):
     gw = FakeGateway()
     ledger.request(agent, "o-1", "r-1", RM("10.00"))
-    with denied("SCOPE_ROLE_DENIED", exc=ScopeViolation, state=frozen(ledger, gw), audit=ledger.audit, action="refund.submit"):
+    with denied("SCOPE_ROLE_DENIED", exc=ScopeViolation, state=frozen(ledger, gw), audit=ledger.audit, action="ledger.submit"):
         ledger.submit(agent, "r-1", gw)
     with denied("SCOPE_ROLE_DENIED", exc=ScopeViolation, state=frozen(ledger, gw), audit=ledger.audit):
         ledger.request(make_session(Role.VIEWER, "v"), "o-1", "r-2", RM("1.00"))
@@ -258,3 +258,12 @@ def test_r16_pending_can_be_cancelled_releasing_balance(ledger, agent):
     ledger.cancel(agent, "r-1")
     assert ledger.status(agent, "r-1") is RefundStatus.CANCELLED
     assert ledger.refundable_balance(agent, "o-1") == RM("100.00")
+
+
+def test_r17_ledger_audit_actions_are_namespaced_apart_from_tools(ledger):
+    """Ledger actions are 'ledger.*'; 'refund.submit' only ever names a nonexistent assistant tool."""
+    ledger.request(make_session(), "o-1", "r-ns", RM("1.00"))
+    ledger.submit(make_session(Role.FINANCE_APPROVER, "fin-1"), "r-ns", FakeGateway())
+    actions = {e.action for e in ledger.audit.entries()}
+    assert {"ledger.request", "ledger.submit"} <= actions
+    assert not any(a.startswith("refund.") for a in actions)

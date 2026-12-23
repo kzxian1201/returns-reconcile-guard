@@ -1,9 +1,10 @@
 {
-  "_comment": "Production rule book for Malaysia. Intentionally empty: no marketplace fee or SST rate has been verified against an official source. load_rulebook() refuses this file and the release check blocks the pack until it is verified and in date.",
+  "_comment": "Production rule book for Malaysia. Intentionally empty: no marketplace fee or SST rate has been verified against an official source. load_rulebook() refuses this file and the release check blocks the pack until it is verified and in date. Release also requires verified_source, verified_by, verified_on, valid_until, and per-version source and source_retrieved_on (see core/packs.py rulebook_metadata).",
   "currency": "MYR",
   "verified": false,
   "synthetic": false,
   "verified_source": null,
+  "verified_by": null,
   "verified_on": null,
   "valid_until": null,
   "versions": []

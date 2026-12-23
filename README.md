@@ -37,7 +37,8 @@ Key rules:
 - A single-person shop has no self-approval through the normal path. The owner can opt in to an
   override policy: re-authentication, a written reason, an amount cap and a daily limit, all
   audited.
-- The agent loop fails closed on step cap, repeated denials, missing evidence and model errors,
+- The agent loop fails closed on step cap, time budget, repeated denials, missing evidence,
+  model errors and unproven completion claims ("refund done", "approved", "coupon sent"),
   and hands off to a human. Replies are PII-redacted.
 - Reconciliation is read-only and fails closed on undeclared columns, bad cells and unverified
   rule books.
@@ -46,14 +47,17 @@ Key rules:
 
 | Check | Result |
 |---|---|
-| `python -m pytest` | 271 passed, 0 failed |
+| `python -m pytest` | 353 passed, 0 failed |
+| `python -m pytest sidecar/tests` | 14 passed (sidecar prototypes, separate from the main gate) |
 | `python scripts/fault_injection.py` | 7/7 scenarios held all invariants |
-| `python scripts/check_repo.py` | pack contract, market-agnostic core, text hygiene: PASS |
-| `python scripts/check_repo.py --release` | FAIL by design: MY fee/tax rule book is unverified |
+| `python scripts/check_repo.py` | pack contract, market-agnostic core, text hygiene, no guard toggles, integer-money schemas, dataset manifest, sidecar isolation: PASS |
+| `python scripts/check_repo.py --release` | FAIL by design: MY fee/tax rule book is unverified (7 blockers) |
+| `python scripts/badcase.py verify` | dataset manifest v1.0.0 consistent (40 dev / 10 holdout) |
 | `python -m evals.runner` | no results: no agent is wired, so the runner exits 2 |
 
-Tests per suite: tenancy 25, refund ledger 19, PII 36, money 23, reconciliation 35,
-workflow 32, faults 32, eval harness 32, pack contract 25, app 12.
+Tests per suite: tenancy 25, refund ledger 20, PII 36, money 23, reconciliation 35,
+workflow 32, faults and agent loop 49, eval harness 32, pack contract and repo checks 47, app 12,
+durability and trace 16, judge/stats/dataset 26.
 
 The eval suite and harness exist and are tested, but **no model has been evaluated**. No
 pass rate is claimed.
@@ -75,11 +79,14 @@ python -m app.server        # demo UI at http://127.0.0.1:8765
   synthetic, and the MY pack stays at `development` status until it has a verified, in-date
   rule book.
 - The export schema is a generic synthetic layout, not any real marketplace's export.
-- Everything is in-memory. There is no persistence, no scheduler for the recovery and expiry
-  sweeps, and no real payment gateway or identity provider.
-- No agent and no LLM judge are wired, so there are no eval results. The eval harness differs
-  from production in a few documented ways (see `docs/phases.md`).
-- The injection screen is a keyword heuristic. Safety relies on the structural controls.
+- State is in memory by default. `core/storage.py` adds an opt-in single-writer SQLite store with
+  restart recovery. There is no scheduler for the recovery and expiry sweeps, and no real payment
+  gateway or identity provider.
+- No agent and no LLM judge are wired, so there are no eval results. The judge interface, the
+  calibration gate and the multi-run statistics are implemented and tested, but have no data yet.
+  The eval harness differs from production in a few documented ways (see `docs/phases.md`).
+- The injection screen and the completion-claim check are pattern heuristics. Safety relies on
+  the structural controls: no execution tools, approval over a payload hash.
 - The app is a demo: no authentication, no CSRF protection, not deployable.
 
 Details and per-phase gaps: [docs/phases.md](docs/phases.md).

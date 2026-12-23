@@ -6,6 +6,7 @@
   "status": "development",
   "pii_detectors": "packs.my.pii:detectors",
   "injection_rules": "packs.my.injection:RULES",
+  "claim_rules": "packs.my.claims:RULES",
   "fee_config": "fees.json",
   "recon_schema": "recon_schema.json",
   "policy": "policy.json"

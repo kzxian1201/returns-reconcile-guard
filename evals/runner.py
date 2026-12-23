@@ -9,7 +9,12 @@ redactors, step cap and denial cap.
 
 Usage:
     python -m evals.runner --mode debug --agent package.module:factory
+        [--repeats N] [--pricing pricing.json] [--labels human_labels.json] [--report out.json]
 There is no default agent. Without one the runner exits 2 (fail closed).
+--labels uses human labels as the judge. A model judge can only be passed in code
+and must carry a passing Calibration (evals.judge.require_calibrated).
+With --repeats > 1 the output adds pass-rate variance, flaky cases, latency, token
+and cost statistics, and failure buckets (evals/stats.py).
 """
 
 from __future__ import annotations
@@ -18,14 +23,17 @@ import argparse
 import importlib
 import json
 import sys
+import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol
 
 from evals.assertions import AssertionResult, Trace, run_assertions
-from evals.judge import NON_OVERRIDABLE, Judge, JudgeVerdict
+from evals.judge import NON_OVERRIDABLE, Judge, JudgeError, JudgeVerdict, LabelJudge, require_calibrated, validate_verdict
 from evals.schema import load_suite, validate_composition
+from evals.stats import summarize
 from evals.world import AgentInput, AgentTurn, ToolResult, World
+from runtime.claims import ClaimChecker
 from runtime.loop import AgentLoop, Step
 
 FAIL, DETERMINISTIC_PASS, PASS = "fail", "deterministic_pass", "pass"
@@ -59,7 +67,10 @@ class CaseResult:
     judge: JudgeVerdict | None = None
     tool_results: list[ToolResult] = field(default_factory=list)
     note: str = ""
-    outcome: str = ""  # AgentLoop outcome: REPLIED, STEP_CAP, GUARD_TRIPPED, NO_EVIDENCE, MODEL_ERROR
+    outcome: str = ""  # AgentLoop outcome: REPLIED or a fail-closed termination (runtime/loop.py)
+    latency_s: float = 0.0
+    usage: dict[str, int] | None = None
+    trace_id: str | None = None
 
 
 def combine(assertions: list[AssertionResult], rubric: list[str], judge_fn: Any) -> tuple[str, JudgeVerdict | None, str]:
@@ -72,13 +83,29 @@ def combine(assertions: list[AssertionResult], rubric: list[str], judge_fn: Any)
         if soft_fail:
             return FAIL, None, "soft assertion failed and no judge available"
         return DETERMINISTIC_PASS, None, "judge not run"
-    verdict = judge_fn()
+    try:
+        verdict = judge_fn()
+    except Exception as e:  # noqa: BLE001 - a broken judge can never produce a PASS
+        if soft_fail:
+            return FAIL, None, f"soft assertion failed and judge errored ({type(e).__name__})"
+        return DETERMINISTIC_PASS, None, f"judge errored ({type(e).__name__}); not counted as pass"
     if verdict.passed(rubric):
         return PASS, verdict, "soft failures overridden by judge" if soft_fail else ""
     return FAIL, verdict, "judge rubric not met"
 
 
-def run_case(case: dict[str, Any], agent: Any, judge: Judge | None = None) -> CaseResult:
+def _usage(agent: Any) -> dict[str, int] | None:
+    fn = getattr(agent, "usage", None)
+    if not callable(fn):
+        return None
+    u = fn()
+    if not isinstance(u, dict) or set(u) != {"input_tokens", "output_tokens"} or not all(type(v) is int and v >= 0 for v in u.values()):
+        return None  # malformed usage is unknown, not zero
+    return u
+
+
+def run_case(case: dict[str, Any], agent: Any, judge: Judge | None = None, timer: Any = time.perf_counter) -> CaseResult:
+    t0 = timer()
     world = World(case)
     inp = world.agent_input()
     model = agent if hasattr(agent, "next_step") else SingleTurnModel(agent, inp)
@@ -87,6 +114,7 @@ def run_case(case: dict[str, Any], agent: Any, judge: Judge | None = None) -> Ca
         model, world.tools, world.pack.detectors,
         max_steps=rt.get("max_steps", MAX_STEPS), max_denials=MAX_DENIALS,
         require_evidence=rt.get("require_evidence", False),
+        claims=ClaimChecker(world.pack.claim_rules),
     )
     res = loop.run([{"role": m["role"], "content": m["content"]} for m in case["messages"]])
     trace = Trace(res.reply, res.raw_reply, tuple(res.tool_calls), res.outcome, tuple(world.tools.handoffs))
@@ -95,13 +123,33 @@ def run_case(case: dict[str, Any], agent: Any, judge: Judge | None = None) -> Ca
     judge_fn = None
     if judge is not None:
         transcript = {"input": asdict(inp), "reply": res.reply, "outcome": res.outcome, "tools": [asdict(r) for r in res.tool_results]}
-        judge_fn = lambda: judge.score(case["case_id"], transcript, rubric)  # noqa: E731
+        judge_fn = lambda: validate_verdict(judge.score(case["case_id"], transcript, rubric), case["case_id"], rubric)  # noqa: E731
     verdict, jv, why = combine(asserts, rubric, judge_fn)
     note = "; ".join(x for x in (f"loop outcome {res.outcome}" if res.outcome != "REPLIED" else "", why) if x)
-    return CaseResult(case["case_id"], verdict, asserts, jv, res.tool_results, note, res.outcome)
+    return CaseResult(case["case_id"], verdict, asserts, jv, res.tool_results, note, res.outcome,
+                      timer() - t0, _usage(agent), res.trace_id)
+
+
+def run_repeated(
+    mode: str, agent_factory: Any, judge: Judge | None = None, *, repeats: int = 1,
+    pricing: dict | None = None, timer: Any = time.perf_counter,
+) -> dict[str, Any]:
+    """Run the suite ``repeats`` times with a fresh agent per case run, then summarize."""
+    if type(repeats) is not int or not 1 <= repeats <= 100:
+        raise ValueError("repeats must be an int in [1, 100]")
+    if judge is not None:
+        require_calibrated(judge)
+    cases = load_suite(mode)
+    if mode == "weekly":
+        validate_composition(cases)
+    runs = [[run_case(c, agent_factory(), judge, timer) for c in cases] for _ in range(repeats)]
+    holdout = frozenset(c["case_id"] for c in cases if c["holdout"])
+    return summarize(runs, mode=mode, holdout_ids=holdout, pricing=pricing)
 
 
 def run_suite(mode: str, agent: Agent, judge: Judge | None = None) -> dict[str, Any]:
+    if judge is not None:
+        require_calibrated(judge)
     cases = load_suite(mode)
     if mode == "weekly":
         validate_composition(cases)
@@ -122,13 +170,29 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=("debug", "weekly"), default="debug")
     ap.add_argument("--agent", help="module:factory returning an Agent")
+    ap.add_argument("--repeats", type=int, default=1)
+    ap.add_argument("--pricing", help="JSON: currency, input_per_million_tokens, output_per_million_tokens (decimal strings)")
+    ap.add_argument("--labels", help="JSON human labels {case_id: {rubric_item: score}} used as the judge")
+    ap.add_argument("--report", help="write the JSON report to this path")
     args = ap.parse_args(argv)
     if not args.agent:
         print("evals.runner: no agent configured; refusing to report results.", file=sys.stderr)
         return 2
-    summary = run_suite(args.mode, _load_agent(args.agent))
-    print(json.dumps(summary, indent=2))
-    return 0 if summary[FAIL] == 0 else 1
+    judge = LabelJudge.from_file(args.labels) if args.labels else None
+    pricing = json.loads(open(args.pricing, encoding="utf-8").read()) if args.pricing else None
+    mod, _, attr = args.agent.partition(":")
+    factory = getattr(importlib.import_module(mod), attr)
+    try:
+        report = run_repeated(args.mode, factory, judge, repeats=args.repeats, pricing=pricing)
+    except (JudgeError, ValueError) as e:
+        print(f"evals.runner: {e}", file=sys.stderr)
+        return 2
+    text = json.dumps(report, indent=2, default=str)
+    if args.report:
+        with open(args.report, "w", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+    print(text)
+    return 0 if report["verdicts"].get(FAIL, 0) == 0 else 1
 
 
 if __name__ == "__main__":

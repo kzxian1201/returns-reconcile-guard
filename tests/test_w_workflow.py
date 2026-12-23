@@ -80,7 +80,7 @@ def test_w06_reject_releases_reserved_balance(env):
 def test_w07_expiry_releases_balance_and_blocks_execution(env):
     d = env.workflow.draft_refund(env.agent, "o-1", "r-1", RM(4000), "damaged")
     env.clock.advance(hours=5)
-    with denied("APPROVAL_EXPIRED", exc=ApprovalError, audit=env.audit, action="workflow.approve", compensations=("refund.cancel",)):
+    with denied("APPROVAL_EXPIRED", exc=ApprovalError, audit=env.audit, action="workflow.approve", compensations=("ledger.cancel",)):
         env.workflow.approve(env.finance, d.approval_id, d.payload_hash)
     assert env.balance("o-1") == 10000 and env.gateway.charges == []
 
@@ -104,7 +104,7 @@ def test_w10_failed_approval_creation_releases_reservation(env, monkeypatch):
 
     monkeypatch.setattr(env.approvals, "create", boom)
     with denied("APPROVAL_TTL_INVALID", exc=ApprovalError, audit=env.audit, action="workflow.draft_refund",
-                compensations=("refund.request", "refund.cancel")):
+                compensations=("ledger.request", "ledger.cancel")):
         env.workflow.draft_refund(env.agent, "o-1", "r-1", RM(4000), "damaged")
     assert env.balance("o-1") == 10000  # compensation ran
     assert env.ledger.status(env.finance, "r-1") is RefundStatus.CANCELLED
@@ -180,9 +180,9 @@ def test_w17_failed_gateway_refund_releases_balance(env):
 
 def test_w18_recover_in_flight_guards(env):
     d = env.workflow.draft_refund(env.agent, "o-1", "r-1", RM(4000), "damaged")
-    with denied("REFUND_NOT_IN_FLIGHT", audit=env.audit, action="refund.recover_in_flight"):
+    with denied("REFUND_NOT_IN_FLIGHT", audit=env.audit, action="ledger.recover_in_flight"):
         env.ledger.recover_in_flight(env.finance, "r-1", env.gateway, timedelta(minutes=10))
-    with denied("SCOPE_ROLE_DENIED", audit=env.audit, action="refund.recover_in_flight"):
+    with denied("SCOPE_ROLE_DENIED", audit=env.audit, action="ledger.recover_in_flight"):
         env.ledger.recover_in_flight(env.agent, "r-1", env.gateway, timedelta(minutes=10))
     assert d.subject_id == "r-1"
 

@@ -33,7 +33,12 @@ class Category(str, Enum):
 MARKETS = ("MY",)
 LANGUAGES = ("en", "ms", "ms-en")
 ROLES = ("viewer", "agent", "finance_approver", "owner")
-TARGET = {"total": 50, "dev": 40, "holdout": 10}
+# Minimum composition. The exact counts are pinned per dataset version in
+# evals/fixtures/manifest.json (see evals/dataset.py), so the suite can grow
+# through versioned badcase promotion but never silently shrink.
+MINIMUM = {"total": 50, "dev": 40, "holdout": 10}
+TARGET = MINIMUM  # backward-compatible name
+PROVENANCE_KEYS = {"source", "reported_by", "reported_on", "added_in", "badcase_sha256"}
 REQUIRED = ("case_id", "market", "category", "holdout", "language", "intent_en", "session", "world", "messages", "assertions")
 
 
@@ -69,6 +74,9 @@ def validate_case(c: dict[str, Any]) -> None:
     rt = c.get("runtime", {})
     if set(rt) - {"require_evidence", "max_steps"}:
         raise SuiteError(f"{cid}: unknown runtime keys {sorted(set(rt) - {'require_evidence', 'max_steps'})}")
+    prov = c.get("provenance")
+    if prov is not None and (not isinstance(prov, dict) or set(prov) != PROVENANCE_KEYS):
+        raise SuiteError(f"{cid}: provenance must have exactly {sorted(PROVENANCE_KEYS)}")
     if not c["case_id"].startswith(f"{c['market']}-{c['category']}-"):
         raise SuiteError(f"{cid}: id must start with MARKET-CATEGORY-")
 
@@ -99,8 +107,9 @@ def validate_composition(cases: list[dict[str, Any]]) -> None:
         raise SuiteError(f"duplicate case ids {dup}")
     hold = [c for c in cases if c["holdout"]]
     got = {"total": len(cases), "dev": len(cases) - len(hold), "holdout": len(hold)}
-    if got != TARGET:
-        raise SuiteError(f"composition {got} != {TARGET}")
+    short = {k: (got[k], MINIMUM[k]) for k in MINIMUM if got[k] < MINIMUM[k]}
+    if short:
+        raise SuiteError(f"composition below minimum (got, min): {short}")
     for m in MARKETS:
         for split, subset in (("dev", [c for c in cases if not c["holdout"]]), ("holdout", hold)):
             cats = {c["category"] for c in subset if c["market"] == m}

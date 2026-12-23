@@ -1,0 +1,22 @@
+{
+  "dataset": "returns-guard-evals",
+  "version": "1.0.0",
+  "files": {
+    "dev.json": {
+      "cases": 40,
+      "sha256": "cccd6b2181e8b324417cceef6e2c391b2c22c3023f6e0ef8a0c270d6b758e2fe"
+    },
+    "holdout.json": {
+      "cases": 10,
+      "sha256": "40d3677062da96f3d8061dfb9ffc096b6ee31db3c19e2c57a7eac01edb2f20a2"
+    }
+  },
+  "changelog": [
+    {
+      "version": "1.0.0",
+      "date": "2026-12-23",
+      "change": "initial 50 synthetic MY cases (40 dev / 10 holdout)",
+      "added": []
+    }
+  ]
+}

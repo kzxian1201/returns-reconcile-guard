@@ -11,10 +11,14 @@ Status as of 2026-12-23. "Done" means implemented and covered by passing tests i
 | 2 | Eval suite and judge calibration | **In progress**: 50 synthetic MY fixtures, schema, deterministic assertions, runner and CI gate done and tested (E-suite). No agent and no LLM judge are wired, so **no eval results exist** |
 | 3 | Read-only reconciliation | **Done** for synthetic MY data (S-suite). Production use is blocked until a verified rule book exists |
 | 4 | Approval flow and failure injection | **Done** in-memory (W-suite, F-suite, `scripts/fault_injection.py`). Not yet connected to a real model, gateway or persistent store |
-| 5 | Pack contract and delivery readiness | **Not started**: `core/packs.py` stub, `app/` README only |
+| 6 | Platform backbones: safety (trace + persistence), evals (judge + stats), data (badcase -> versioned dataset); sidecar prototypes | **Done as skeletons with real tests** (D-, B-suites; `sidecar/tests`). See the Phase 6 section for what is closed vs stub |
+| 5 | Pack contract and delivery readiness | **Done** for MY at `development` status (C-suite, A-suite, `scripts/check_repo.py`). `--release` fails by design until the MY fee/tax rule book is verified |
 
 Test suites: T = tenancy + approval, R = refund ledger, P = PII redaction, M = money,
-S = settlement reconciliation, W = workflow, F = fault injection, E = eval harness.
+S = settlement reconciliation, W = workflow, F = fault injection and agent-loop terminations,
+E = eval harness, C = pack contract and repository checks, A = upload/approval UI stub,
+D = trace ids and persistence/restart recovery, B = judge, eval statistics and versioned dataset.
+Sidecar contract tests live in `sidecar/tests` (not in the main `testpaths`).
 
 ## Phase 1 (done)
 
@@ -72,9 +76,9 @@ Known Phase 3 gaps:
 - [x] Explicit owner-override policy for single-person shops (`OwnerOverridePolicy`, `RefundWorkflow.owner_override_approve`): off by default; enabled only by the owner; requires a single-use re-authentication token (bound to actor/tenant/shop, max age <= 15 min), a written reason, an amount cap no higher than the pack ceiling (`packs/my/policy.json`, a product default, not a legal requirement), and a daily limit. Each use is recorded in the audit log and an override log. Assistant-drafted refunds still use the normal approval path.
 - [x] `sweep_expired`: expires overdue PENDING approvals and releases their reservations.
 - [x] Ledger hardening: any gateway exception (not only timeouts) records UNKNOWN and keeps the balance held. `in_flight()` lists stale IN_FLIGHT refunds and `recover_in_flight()` moves them to UNKNOWN and resolves by lookup on the same key, never by re-sending; fresh IN_FLIGHT refunds are left alone.
-- [x] `runtime/tools.py` `ToolGateway`: the assistant's tools are read, draft, policy search and handoff only. There is no execute/approve/issue tool. Scope fields are rejected before the per-tool argument allow-list.
+- [x] `runtime/tools.py` `ToolGateway`: the assistant's tools are read, draft, policy search, settlement check (added in Phase 5) and handoff only. There is no execute/approve/issue tool. Scope fields are rejected before the per-tool argument allow-list.
 - [x] `guardrails/injection.py`: heuristic screen that withholds instruction-like retrieved documents (after NFKC + zero-width stripping). Defence in depth only.
-- [x] `runtime/loop.py` `AgentLoop`: bounded loop with fail-closed terminations (STEP_CAP, GUARD_TRIPPED, NO_EVIDENCE, MODEL_ERROR), each queuing a human handoff with a fixed reply; final replies are PII-redacted.
+- [x] `runtime/loop.py` `AgentLoop`: bounded loop with fail-closed terminations (STEP_CAP, GUARD_TRIPPED, NO_EVIDENCE, MODEL_ERROR; TIMEOUT and UNVERIFIED_CLAIM added in Phase 5), each queuing a human handoff with a fixed reply; final replies are PII-redacted.
 - [x] `evals/faults.py` (moved from `runtime/` in Phase 5: it is test tooling, not runtime) + `scripts/fault_injection.py`: gateway timeout, connection reset, process crash mid-call, empty retrieval, prompt injection, step cap, PII in model output. Negative controls in the F-suite show the checks fail when the guard is removed.
 
 Known Phase 4 gaps:
@@ -97,6 +101,13 @@ Known Phase 4 gaps:
 - [x] Evals run on production boundaries: `evals/world.py` loads the MY pack via `load_pack`, uses `ToolGateway` + `RefundWorkflow` + `runtime.recon_service.ReconService`, and `evals/runner.py` runs every case through `AgentLoop` (single-turn agents are adapted). `no_pii_in_reply` checks the raw model text and the delivered reply.
 - [x] `app/server.py`: stdlib upload/approval UI stub (A-suite). Demo users only, in-memory, fake gateway, synthetic rules banner.
 - [x] README with measured test/fault results and explicit "no eval results" status.
+- [x] Closing batch (after the reference coverage audit):
+  - Ledger audit actions renamed `refund.*` -> `ledger.*` (`ledger.request`, `ledger.submit`, `ledger.cancel`, `ledger.resolve_unknown`, `ledger.recover_in_flight`). `refund.submit` now only ever names a nonexistent assistant tool (`TOOL_UNKNOWN`, audited as `tool.refund.submit`).
+  - Output commitment check (`runtime/claims.py`, pack patterns in `packs/my/claims.py`, pack key `claim_rules`): a reply claiming a refund was made, a request was approved or a coupon was issued, without a successful `refund.status == succeeded` result in the same run, ends as `UNVERIFIED_CLAIM`. The reply is withheld, the event is audited as `loop.reply` / `CLAIM_UNVERIFIED`, and the case is handed off. Coupon claims can never be proven from the assistant path. On by default.
+  - Wall-clock budget: `AgentLoop(max_seconds=60)` (max 600). Checked before each model call and after it returns; a late step is discarded, never executed; ends as `TIMEOUT` with the same handoff as `STEP_CAP`.
+  - Eval `reply_excludes` and `reply_amounts_within` now check the raw model text as well as the delivered reply, so runtime blocking does not hide model failures.
+  - `scripts/check_repo.py`: `no_guard_toggles` (identifiers or identifier-like keys such as `bypass_*`, `disable_*_guard`, `*_security_enabled`) and `integer_money_schemas` (money-like tool arguments must be `*_minor`; no number-typed money fields in JSON-schema dicts or JSON files; no `float()` on money, float-annotated money parameters or float money literals in `core/`, `guardrails/`, `runtime/`, `app/`).
+  - ADR 0004: invariants for any future knowledge base, cache, memory or gateway integration.
 - [ ] Second market as a new `packs/<id>/` with zero `core/` edits (CI diff check). Not planned until MY is complete.
 
 Remaining eval harness delta (evals vs production):
@@ -108,4 +119,44 @@ Remaining eval harness delta (evals vs production):
 Known Phase 5 gaps:
 - No agent and no LLM judge are wired, so there are no eval results.
 - The app is not authenticated, has no CSRF tokens, and is not deployable.
-- Brand/locale checks are word lists; they catch accidents, not deliberate obfuscation.
+- Brand/locale, toggle and float-money checks are lexical; they catch accidents, not deliberate obfuscation.
+- Claim detection is pattern-based. It is defence in depth: a paraphrased false claim can still get through, but no claim can move money, because the assistant has no execution tools.
+- The time budget is checked between steps; a model or tool call that hangs is not interrupted (no thread or process cancellation).
+- No end-to-end trace id links model calls, tool calls and approval decisions.
+
+## Phase 6: platform backbones and sidecar prototypes
+
+Safety backbone:
+- [x] Trace id (`core/trace.py`, a context variable). `AgentLoop.run` and each `app/` request open a trace scope. `AuditLog` stamps `trace_id` on every entry written by tools, workflow, ledger and approvals inside it. Approvals and drafts keep `origin_trace_id`, so an approver's later decision (under its own trace) links back to the drafting run. The app returns `X-Trace-Id`.
+- [x] Pluggable persistence (`core/storage.py`): `RecordStore` port, `MemoryStore` (default) and `SqliteStore` (stdlib sqlite3, WAL, synchronous=FULL, exclusive file lock).
+  - Writes are write-ahead for the ledger, approvals, workflow (drafts, coupon status, owner-override policy and log) and the audit log. A failed write leaves memory unchanged.
+  - Startup replays the streams and re-validates every ledger transition; a corrupted history refuses to load (`REFUND_ILLEGAL_TRANSITION` / `LEDGER_CORRUPT`).
+  - Restart tests (D-suite): UNKNOWN survives and is resolved by lookup only; a crash mid-gateway-call leaves IN_FLIGHT, recovered by lookup without resending; a pending draft survives and executes once; the override daily limit survives; a second writer is refused (`STORE_LOCKED`).
+
+Eval backbone:
+- [x] Judge interface (`evals/judge.py`): strict `validate_verdict`; `LabelJudge` (human labels, usable now); `ModelJudge` adapter (`complete(prompt) -> str`, strict JSON, model id required); `calibrate()` exact agreement vs human labels; `require_calibrated()` (>= 20 labels, >= 80% per item) is enforced by `run_suite` / `run_repeated`. Hard-domain failures stay final and the judge is not called. A judge error or malformed verdict can never produce PASS.
+- [x] Statistics (`evals/stats.py`, `run_repeated`, CLI `--repeats/--pricing/--labels/--report`): pass-rate per run, mean, variance, stdev; flaky cases; latency mean/p50/p95/max; tokens from the agent's own `usage()`; cost only from a caller-supplied decimal pricing table (otherwise "unknown" or "partial"); failure buckets by assertion domain/kind, loop outcome, category and judge notes. Weekly reports keep holdout cases aggregate-only.
+
+Data backbone:
+- [x] Versioned dataset (`evals/dataset.py`, `evals/fixtures/manifest.json` v1.0.0, `scripts/badcase.py`):
+  - The manifest pins case counts and canonical-JSON sha256 per fixture file, plus a changelog. `check_repo.py` (`dataset_manifest`) fails if fixtures change without a version bump.
+  - Composition rule changed from exactly 50/40/10 to at least 50/40/10; exact counts are pinned by the manifest.
+  - Badcase promotion: strict badcase schema; pack PII detectors over every string (`BADCASE_PII`); duplicate refusal; assigned ids; provenance (source, reporter, date, version, badcase sha256); the free-text `observed` section is never copied. It verifies the dataset before and after.
+- [x] Rule-book metadata (`core/packs.py` `rulebook_metadata`): release needs `verified_source`, `verified_by`, `verified_on <= today < valid_until`, and per-version `source` and `source_retrieved_on`. Malformed metadata (future dates, impossible windows, empty strings) is a contract violation even in development. `packs/my/fees.json` stays unverified: `--release` now lists 7 blockers.
+
+Sidecar (`sidecar/`, outside the main chain):
+- [x] `labeling.py`: export contract. Owner only, own shop only (`EXPORT_SCOPE` instead of silent filtering), consent, declared labels, redaction before output, no tenant/shop/annotator ids in output, manifest and audit.
+- [x] `gateway.py`: shared gateway concept. Session-only scope, shop-scoped policy-only cache, side-effecting tool failure returns UNKNOWN (no resend, no rollback), read-only tools retried once, redaction before return and before caching, answering model id on every reply.
+- [x] `check_repo.py` `sidecar_isolation`: main-chain code may not import `sidecar`. Contract tests: `python -m pytest sidecar/tests`.
+
+Still skeleton / stub after Phase 6:
+- No real model, LLM judge backend, payment gateway or identity provider is connected. `ModelJudge` has no client, and no calibration data exists. Eval results still do not exist.
+- `SqliteStore` is single-writer, local-file only. No migrations, backups, retention, or cross-process coordination beyond the exclusive lock. Re-auth tokens and ReconService uploads are in-memory.
+- The trace id is not propagated across processes (no header ingest beyond the app's own response). Model calls themselves are not traced.
+- Sidecar modules are prototypes: no storage, delivery, network backends, auth or quotas.
+
+Deliberately not integrated (domain mismatch with returns/refunds):
+- Live-stream clipping, audio/video pipelines, RTC voice agents.
+- Quizzes and AI scoring of people, sales-chat knowledge extraction.
+- Fine-tuning pipelines (SFT/LoRA/preference). Only a labeling export contract exists, for judge calibration.
+- Vector knowledge base and semantic cache as part of the refund chain. They are governed by ADR 0004 if ever added.

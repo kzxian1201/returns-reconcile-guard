@@ -1,2 +1,13 @@
-# Reconciliation fixtures are compared by source line; keep their bytes exact.
+# Line endings: text is stored and checked out as LF on every platform.
+# This overrides a local core.autocrlf=true, so Windows checkouts do not produce LF/CRLF noise.
+* text=auto eol=lf
+
+# Reconciliation fixtures are compared by source line; keep their bytes exact (they are CRLF on purpose).
 *.csv -text
+
+# Binary files: never touch.
+*.db binary
+*.sqlite binary
+*.png binary
+*.jpg binary
+*.pdf binary
