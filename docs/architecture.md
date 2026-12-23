@@ -69,6 +69,8 @@ RecordStore (core/storage.py): MemoryStore (default) | SqliteStore (single write
 
 evals: AgentLoop run -> deterministic assertions -> (calibrated judge, soft domains only)
        -> stats over repeats; fixtures pinned by evals/fixtures/manifest.json
+       opt-in live judge (evals/live_judge.py): off by default, no call without a passing
+       calibration for its model id; reports checked by evals/report.py
 sidecar/: labeling export + shared gateway prototypes; may import core, never imported by it
 ```
 

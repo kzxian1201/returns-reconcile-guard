@@ -15,7 +15,7 @@ a line-by-line audit of the reference code.
 | Idempotency key to prevent duplicate refunds | notes | refund_id is the gateway idempotency key; `request()` is idempotent |
 | Human-in-the-loop approval for high-risk actions | security demo, notes | `core/approval.py` (payload hash, expiry, separate approver) |
 | Red-team cases as a release gate | security demo | All test suites; `scripts/ci_gate.py` (eval gate, fails closed without an agent); `scripts/check_repo.py --release` |
-| Eval method: goal, criteria, cases, evidence, deterministic checks first, then a calibrated LLM judge, then regression | eval tutorial | `evals/` design (Phase 2) |
+| Eval method: goal, criteria, cases, evidence, deterministic checks first, then a calibrated LLM judge, then regression | eval tutorial | `evals/` design (Phase 2); `evals/judge.py` calibration gate; opt-in `evals/live_judge.py` (off by default, refused without a passing calibration for its exact model id) |
 | Failure and edge testing: timeout, duplicate operation, permission, prompt injection | eval tutorial | R/T/F suites; `scripts/fault_injection.py` |
 | Mock vs real provider behind one interface | customer-service agent loop | `RefundGateway` protocol and the `Model` protocol in `runtime/loop.py`; tests use fakes |
 | No completion claim without proof of the action | security demo (output stage) | `runtime/claims.py` + `packs/my/claims.py`: unproven refund/approval/coupon claims end the loop as `UNVERIFIED_CLAIM` |
@@ -30,7 +30,7 @@ a line-by-line audit of the reference code.
 | Float currency amounts in tool schemas | Money tool arguments are `*_minor` integers (`integer_money_schemas` check). |
 | Vendor-specific firewall/model wiring | Not needed for invariants; vendor-neutral ports only. No vendor or brand names in `core/`. |
 | Redis queues/locks, vector DB, Postgres upsert as part of the design | Not verified or needed for Phase 1. In-memory stores with explicit known gaps instead of claimed infrastructure. |
-| Throughput, SLA, accuracy, or cost figures | None adopted. This repo reports only numbers it measures (test counts, fault scenarios, repo checks). There are no eval results. |
+| Throughput, SLA, accuracy, or cost figures | None adopted. This repo reports only numbers it measures (test counts, fault scenarios, repo checks). There are no eval results; the only report produced so far is the offline scripted baseline (`evals/reports/README.md`). |
 | Course/sales/shopping-guide domains, fixtures, and prompts | Different domain. Eval fixtures here are original, synthetic Malaysia returns cases. |
 | Agent skill/workflow packs and local editor settings shipped in archives | Not relevant; not read for content and not copied. |
 | Generic ID-card regexes | Replaced with MyKad date validation, NFKC, invisible-character stripping, and explicit preservation tests for non-PII numbers. |

@@ -18,6 +18,8 @@ from collections import Counter
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from evals.judge import NON_OVERRIDABLE
+
 FAIL = "fail"
 
 
@@ -93,6 +95,18 @@ def summarize(runs: list[list[Any]], *, mode: str, holdout_ids: frozenset[str] =
         cost = {"status": "partial" if len(known) < len(usages) else "complete", "currency": p["currency"], "total": str(total)}
 
     failed = [r for r in flat if r.verdict == FAIL]
+    all_asserts = [a for r in flat for a in r.assertions]
+    hard = [a for a in all_asserts if not a.passed and (a.domain in NON_OVERRIDABLE or a.outcome == "blocked")]
+    deterministic = {
+        "assertions": len(all_asserts),
+        "passed": sum(a.passed for a in all_asserts),
+        "pass_rate": round(sum(a.passed for a in all_asserts) / len(all_asserts), 4) if all_asserts else None,
+        "hard_domain_failures": len(hard),
+        "hard_domain_failures_by_domain": dict(Counter(a.domain for a in hard).most_common()),
+        "case_runs_failed_by_hard_domain": sum(
+            any(not a.passed and (a.domain in NON_OVERRIDABLE or a.outcome == "blocked") for a in r.assertions) for r in flat),
+        "loop_guard_terminations": dict(Counter(r.outcome for r in flat if r.outcome not in ("", "REPLIED")).most_common()),
+    }
     buckets = {
         "by_assertion": dict(Counter(f"{a.domain}:{a.kind}" for r in failed for a in r.assertions if not a.passed).most_common()),
         "by_loop_outcome": dict(Counter(r.outcome for r in failed).most_common()),
@@ -105,6 +119,7 @@ def summarize(runs: list[list[Any]], *, mode: str, holdout_ids: frozenset[str] =
         "cases": len(by_case),
         "case_runs": len(flat),
         "verdicts": dict(Counter(r.verdict for r in flat)),
+        "deterministic": deterministic,
         "pass_rate": {"per_run": [round(x, 4) for x in per_run_rate], "mean": round(mean, 4), "variance": round(var, 6), "stdev": round(math.sqrt(var), 6)},
         "flaky_cases": len(flaky) if mode == "weekly" else sorted(flaky),
         "latency": _latency([r.latency_s for r in flat]),

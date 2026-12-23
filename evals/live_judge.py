@@ -96,6 +96,29 @@ def load_calibration(path: str, model_id: str) -> Calibration | None:
     return Calibration("model", n, dict(agree), dict(total))
 
 
+def load_labeled(path: str) -> tuple[list[tuple[str, dict, list[str], dict[str, int]]], dict[str, Any]]:
+    """Labelled transcripts for evals.judge.calibrate, plus the file's provenance header."""
+    with open(path, encoding="utf-8") as fh:
+        d = json.load(fh)
+    items = d.get("items") if isinstance(d, dict) else None
+    if not isinstance(items, list) or not items or not isinstance(d.get("labels_source"), str):
+        raise JudgeError(f"{path}: not a labelled calibration file")
+    labeled = []
+    for it in items:
+        rubric, labels = it["rubric"], it["labels"]
+        if set(labels) != set(rubric) or not all(type(v) is int and 0 <= v <= 2 for v in labels.values()):
+            raise JudgeError(f"{path}: bad labels for {it.get('case_id')}")
+        labeled.append((it["case_id"], it["transcript"], list(rubric), dict(labels)))
+    return labeled, {"labels_source": d["labels_source"], "kind": d.get("kind"), "labels_sha256": d.get("sha256")}
+
+
+def calibration_record(cal: Calibration, model_id: str, provenance: dict[str, Any]) -> dict[str, Any]:
+    """The JSON written by scripts/calibrate_judge.py and read by load_calibration."""
+    return {"model_id": model_id, "source": "model", "n_cases": cal.n_cases, "agree": cal.agree, "total": cal.total,
+            "overall": round(cal.overall, 4), "per_item": {k: round(v, 4) for k, v in cal.per_item().items()},
+            "passed": cal.passed, **provenance}
+
+
 def enabled(env: Mapping[str, str] | None = None, flag: bool = False) -> bool:
     env = os.environ if env is None else env
     return flag or env.get(ENV_ENABLE) == "1"
@@ -109,6 +132,10 @@ def build_live_judge(env: Mapping[str, str] | None = None, client: Any = None) -
     complete = ClaudeComplete(model_id, client)
     judge = ModelJudge(complete, model_id, calibration)
     judge.usage = complete.usage  # type: ignore[attr-defined]
+    judge.labels_source = None  # type: ignore[attr-defined]
+    if calibration is not None:
+        with open(cal_path, encoding="utf-8") as fh:
+            judge.labels_source = json.load(fh).get("labels_source", "unspecified")  # type: ignore[attr-defined]
     return judge
 
 
@@ -122,6 +149,10 @@ def describe(judge: Any) -> dict[str, Any]:
         "calibration": "missing" if cal is None else {
             "source": cal.source, "n_cases": cal.n_cases, "overall": round(cal.overall, 4), "passed": cal.passed},
     }
+    if getattr(judge, "labels_source", None):
+        out["calibration_labels"] = judge.labels_source
+        if "synthetic" in judge.labels_source:
+            out["warning"] = "calibrated against synthetic sample labels only; judge scores are not decision-grade"
     if callable(getattr(judge, "usage", None)):
         out["usage"] = judge.usage()
     return out

@@ -7,3 +7,7 @@ __pycache__/
 # Reference materials must never be committed (they belong under ../refs/).
 *.zip
 *.odt
+# Local run outputs (reports, calibration results) are reproducible and may hold model output.
+artifacts/
+evals/reports/*
+!evals/reports/README.md

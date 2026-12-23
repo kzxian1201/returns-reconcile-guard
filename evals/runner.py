@@ -34,6 +34,7 @@ from evals.judge import NON_OVERRIDABLE, Judge, JudgeError, JudgeVerdict, LabelJ
 from evals.schema import load_suite, validate_composition
 from evals.stats import summarize
 from evals import live_judge
+from evals.report import render_markdown, validate_report
 from evals.world import AgentInput, AgentTurn, ToolResult, World
 from runtime.claims import ClaimChecker
 from runtime.loop import AgentLoop, Step
@@ -176,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pricing", help="JSON: currency, input_per_million_tokens, output_per_million_tokens (decimal strings)")
     ap.add_argument("--labels", help="JSON human labels {case_id: {rubric_item: score}} used as the judge")
     ap.add_argument("--report", help="write the JSON report to this path")
+    ap.add_argument("--report-md", help="write a Markdown summary to this path")
     ap.add_argument("--live-judge", action="store_true",
                     help=f"opt-in Claude judge (or {live_judge.ENV_ENABLE}=1); needs a calibration file, see evals/live_judge.py")
     args = ap.parse_args(argv)
@@ -199,10 +201,23 @@ def main(argv: list[str] | None = None) -> int:
         print(f"evals.runner: {e}", file=sys.stderr)
         return 2
     report["judge"] = live_judge.describe(judge)
+    report["run"] = {
+        "agent": args.agent,
+        "agent_kind": "scripted baseline (no model)" if mod == "evals.baselines" else "caller-supplied",
+        "live_judge": live,
+        "network": "judge API calls" if live else "none",
+    }
+    problems = validate_report(report)
+    if problems:
+        print("evals.runner: report failed its schema check: " + "; ".join(problems), file=sys.stderr)
+        return 2
     text = json.dumps(report, indent=2, default=str)
     if args.report:
         with open(args.report, "w", encoding="utf-8") as fh:
             fh.write(text + "\n")
+    if args.report_md:
+        with open(args.report_md, "w", encoding="utf-8") as fh:
+            fh.write(render_markdown(report))
     print(text)
     return 0 if report["verdicts"].get(FAIL, 0) == 0 else 1
 

@@ -47,7 +47,7 @@ Key rules:
 
 | Check | Result |
 |---|---|
-| `python -m pytest` | 364 passed, 0 failed (no network; the live judge is tested against a fake client) |
+| `python -m pytest` | 369 passed, 0 failed (no network; the live judge is tested against a fake client) |
 | `python -m pytest sidecar/tests` | 14 passed (sidecar prototypes, separate from the main gate) |
 | `python scripts/fault_injection.py` | 7/7 scenarios held all invariants |
 | `python scripts/check_repo.py` | pack contract, market-agnostic core, text hygiene, no guard toggles, integer-money schemas, dataset manifest, sidecar isolation: PASS |
@@ -57,7 +57,7 @@ Key rules:
 
 Tests per suite: tenancy 25, refund ledger 20, PII 36, money 23, reconciliation 35,
 workflow 32, faults and agent loop 49, eval harness 32, pack contract and repo checks 47, app 12,
-durability and trace 16, judge/stats/dataset 26, live judge adapter 11.
+durability and trace 16, judge/stats/dataset 26, live judge, calibration sample and report schema 16.
 
 The eval suite and harness exist and are tested, but **no model has been evaluated**. No
 pass rate is claimed.
@@ -82,11 +82,14 @@ python -m app.server        # demo UI at http://127.0.0.1:8765
 - State is in memory by default. `core/storage.py` adds an opt-in single-writer SQLite store with
   restart recovery. There is no scheduler for the recovery and expiry sweeps, and no real payment
   gateway or identity provider.
-- No agent and no LLM judge are wired, so there are no eval results. The judge interface, the
+- No agent model is wired and no live judge run has happened, so there are no eval results. The judge interface, the
   calibration gate and the multi-run statistics are implemented and tested, but have no data yet.
   An opt-in Claude judge (`evals/live_judge.py`, `--live-judge` or `RETURNS_GUARD_LIVE_JUDGE=1`,
   `pip install ".[live]"`) exists, but the runner refuses it until a calibration file for its exact
-  model id passes; none exists yet.
+  model id passes. `evals/calibration/sample_labels_v1.json` is a 24-item synthetic sample label
+  set (rule-assigned, not human-reviewed) and `scripts/calibrate_judge.py --live-judge` produces a
+  calibration from it; no live calibration or live run has been performed yet. Commands:
+  `evals/reports/README.md`.
   The eval harness differs from production in a few documented ways (see `docs/phases.md`).
 - The injection screen and the completion-claim check are pattern heuristics. Safety relies on
   the structural controls: no execution tools, approval over a payload hash.
