@@ -149,6 +149,9 @@ Sidecar (`sidecar/`, outside the main chain):
 - [x] `gateway.py`: shared gateway concept. Session-only scope, shop-scoped policy-only cache, side-effecting tool failure returns UNKNOWN (no resend, no rollback), read-only tools retried once, redaction before return and before caching, answering model id on every reply.
 - [x] `check_repo.py` `sidecar_isolation`: main-chain code may not import `sidecar`. Contract tests: `python -m pytest sidecar/tests`.
 
+Opt-in live judge (after Phase 6):
+- [x] `evals/live_judge.py`: Claude judge over the official `anthropic` SDK (optional extra `live`), enabled only by `--live-judge` or `RETURNS_GUARD_LIVE_JUDGE=1`. Model id defaults to `claude-opus-5-5` (`RETURNS_GUARD_JUDGE_MODEL`). The runner refuses it, before any API call, unless `RETURNS_GUARD_JUDGE_CALIBRATION` points to a passing calibration for that exact model id. A reply from another model (no server-side fallbacks are requested), a refusal, a truncated reply or non-JSON output is a JudgeError, never a PASS. Token usage, judge id and calibration status are in the report. L-suite tests use a fake client; no network.
+
 Still skeleton / stub after Phase 6:
 - No real model, LLM judge backend, payment gateway or identity provider is connected. `ModelJudge` has no client, and no calibration data exists. Eval results still do not exist.
 - `SqliteStore` is single-writer, local-file only. No migrations, backups, retention, or cross-process coordination beyond the exclusive lock. Re-auth tokens and ReconService uploads are in-memory.

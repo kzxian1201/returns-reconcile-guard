@@ -120,7 +120,7 @@ class LabelJudge:
 
 class ModelJudge:
     """LLM judge behind ``complete(prompt) -> str`` returning JSON
-    ``{"scores": {item: int}, "rationale": str}``. Not wired to any model here."""
+    ``{"scores": {item: int}, "rationale": str}``. The opt-in Claude backend is evals/live_judge.py."""
 
     def __init__(self, complete: Callable[[str], str], model_id: str, calibration: Calibration | None = None) -> None:
         if not model_id:

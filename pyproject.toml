@@ -7,6 +7,7 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+live = ["anthropic"]  # opt-in live judge only (evals/live_judge.py); never needed by the offline gate
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -23,5 +24,6 @@ markers = [
   "contract: C-suite, pack contract and repository checks",
   "app: A-suite, upload/approval UI stub",
   "durability: D-suite, trace ids and persistence/restart recovery",
+  "live_contract: L-suite, opt-in live judge adapter against a fake client",
   "dataset: B-suite, badcase intake, dataset manifest, judge and eval stats",
 ]

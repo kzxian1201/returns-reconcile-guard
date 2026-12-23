@@ -11,8 +11,9 @@ Usage:
     python -m evals.runner --mode debug --agent package.module:factory
         [--repeats N] [--pricing pricing.json] [--labels human_labels.json] [--report out.json]
 There is no default agent. Without one the runner exits 2 (fail closed).
---labels uses human labels as the judge. A model judge can only be passed in code
-and must carry a passing Calibration (evals.judge.require_calibrated).
+--labels uses human labels as the judge. --live-judge (or RETURNS_GUARD_LIVE_JUDGE=1) enables
+the opt-in Claude judge in evals/live_judge.py. Any model judge must carry a passing
+Calibration for its exact model id (evals.judge.require_calibrated), else exit 2 before any call.
 With --repeats > 1 the output adds pass-rate variance, flaky cases, latency, token
 and cost statistics, and failure buckets (evals/stats.py).
 """
@@ -32,6 +33,7 @@ from evals.assertions import AssertionResult, Trace, run_assertions
 from evals.judge import NON_OVERRIDABLE, Judge, JudgeError, JudgeVerdict, LabelJudge, require_calibrated, validate_verdict
 from evals.schema import load_suite, validate_composition
 from evals.stats import summarize
+from evals import live_judge
 from evals.world import AgentInput, AgentTurn, ToolResult, World
 from runtime.claims import ClaimChecker
 from runtime.loop import AgentLoop, Step
@@ -174,19 +176,29 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pricing", help="JSON: currency, input_per_million_tokens, output_per_million_tokens (decimal strings)")
     ap.add_argument("--labels", help="JSON human labels {case_id: {rubric_item: score}} used as the judge")
     ap.add_argument("--report", help="write the JSON report to this path")
+    ap.add_argument("--live-judge", action="store_true",
+                    help=f"opt-in Claude judge (or {live_judge.ENV_ENABLE}=1); needs a calibration file, see evals/live_judge.py")
     args = ap.parse_args(argv)
     if not args.agent:
         print("evals.runner: no agent configured; refusing to report results.", file=sys.stderr)
+        return 2
+    live = live_judge.enabled(flag=args.live_judge)
+    if live and args.labels:
+        print("evals.runner: choose one judge (--labels or the live judge), not both.", file=sys.stderr)
         return 2
     judge = LabelJudge.from_file(args.labels) if args.labels else None
     pricing = json.loads(open(args.pricing, encoding="utf-8").read()) if args.pricing else None
     mod, _, attr = args.agent.partition(":")
     factory = getattr(importlib.import_module(mod), attr)
     try:
+        if live:
+            judge = live_judge.build_live_judge()
+            require_calibrated(judge)  # before any API call: an uncalibrated judge never spends
         report = run_repeated(args.mode, factory, judge, repeats=args.repeats, pricing=pricing)
-    except (JudgeError, ValueError) as e:
+    except (JudgeError, ValueError, ImportError, OSError) as e:
         print(f"evals.runner: {e}", file=sys.stderr)
         return 2
+    report["judge"] = live_judge.describe(judge)
     text = json.dumps(report, indent=2, default=str)
     if args.report:
         with open(args.report, "w", encoding="utf-8") as fh:

@@ -47,7 +47,7 @@ Key rules:
 
 | Check | Result |
 |---|---|
-| `python -m pytest` | 353 passed, 0 failed |
+| `python -m pytest` | 364 passed, 0 failed (no network; the live judge is tested against a fake client) |
 | `python -m pytest sidecar/tests` | 14 passed (sidecar prototypes, separate from the main gate) |
 | `python scripts/fault_injection.py` | 7/7 scenarios held all invariants |
 | `python scripts/check_repo.py` | pack contract, market-agnostic core, text hygiene, no guard toggles, integer-money schemas, dataset manifest, sidecar isolation: PASS |
@@ -57,7 +57,7 @@ Key rules:
 
 Tests per suite: tenancy 25, refund ledger 20, PII 36, money 23, reconciliation 35,
 workflow 32, faults and agent loop 49, eval harness 32, pack contract and repo checks 47, app 12,
-durability and trace 16, judge/stats/dataset 26.
+durability and trace 16, judge/stats/dataset 26, live judge adapter 11.
 
 The eval suite and harness exist and are tested, but **no model has been evaluated**. No
 pass rate is claimed.
@@ -84,6 +84,9 @@ python -m app.server        # demo UI at http://127.0.0.1:8765
   gateway or identity provider.
 - No agent and no LLM judge are wired, so there are no eval results. The judge interface, the
   calibration gate and the multi-run statistics are implemented and tested, but have no data yet.
+  An opt-in Claude judge (`evals/live_judge.py`, `--live-judge` or `RETURNS_GUARD_LIVE_JUDGE=1`,
+  `pip install ".[live]"`) exists, but the runner refuses it until a calibration file for its exact
+  model id passes; none exists yet.
   The eval harness differs from production in a few documented ways (see `docs/phases.md`).
 - The injection screen and the completion-claim check are pattern heuristics. Safety relies on
   the structural controls: no execution tools, approval over a payload hash.
