@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import Protocol
 
@@ -252,9 +252,11 @@ class RefundLedger:
         # blocks concurrent submits of the same refund.
         try:
             outcome = gateway.refund(refund_id, acct.order_id, amount)
-        except GatewayTimeout:
+        except Exception as e:  # noqa: BLE001 - any non-answer means the outcome is unknown
+            # Timeout, connection reset, client bug: the charge may or may not have
+            # happened. Record UNKNOWN (balance stays held) instead of guessing.
             with self._lock:
-                self._append(acct, refund_id, EventType.TIMED_OUT, detail="gateway timeout")
+                self._append(acct, refund_id, EventType.TIMED_OUT, detail=f"gateway error: {type(e).__name__}")
             return RefundStatus.UNKNOWN
         return self._apply_outcome(acct, refund_id, outcome, source="refund")
 
@@ -268,13 +270,54 @@ class RefundLedger:
                 raise RefundStateError("only UNKNOWN refunds can be resolved", code="REFUND_NOT_UNKNOWN")
         try:
             outcome = gateway.lookup(refund_id)
-        except GatewayTimeout:
+        except Exception:  # noqa: BLE001 - still no authoritative answer
             return RefundStatus.UNKNOWN
         if outcome is GatewayOutcome.NOT_FOUND:
             # Absence right after a timeout is not proof of failure (eventual
             # consistency). Stay UNKNOWN and keep holding; escalate to a human.
             return RefundStatus.UNKNOWN
         return self._apply_outcome(acct, refund_id, outcome, source="lookup")
+
+    def in_flight(self, session: ServerSession, older_than: timedelta) -> list[str]:
+        """Refunds stuck IN_FLIGHT (e.g. process died mid-call) for the session's shop."""
+        cutoff = self._clock.now() - older_than
+        with self._lock:
+            out = []
+            for (t, sh, _), acct in self._orders.items():
+                if (t, sh) != (session.tenant_id, session.shop_id):
+                    continue
+                for rid, evs in acct.refunds.items():
+                    if derive_status(evs) is RefundStatus.IN_FLIGHT and evs[-1].at <= cutoff:
+                        out.append(rid)
+            return sorted(out)
+
+    @audited("refund.recover_in_flight")
+    def recover_in_flight(self, session: ServerSession, refund_id: str, gateway: RefundGateway, older_than: timedelta) -> RefundStatus:
+        """Move a stale IN_FLIGHT refund to UNKNOWN, then ask the gateway by the same key.
+
+        Never re-sends the refund. A fresh IN_FLIGHT (younger than ``older_than``)
+        may still be in a live call and is left alone.
+        """
+        require_role(session, Role.FINANCE_APPROVER, Role.OWNER)
+        with self._lock:
+            acct = self._account_for_refund(session, refund_id)
+            evs = acct.refunds[refund_id]
+            if derive_status(evs) is not RefundStatus.IN_FLIGHT:
+                raise RefundStateError("refund is not IN_FLIGHT", code="REFUND_NOT_IN_FLIGHT")
+            if evs[-1].at > self._clock.now() - older_than:
+                raise RefundStateError("IN_FLIGHT too recent to recover", code="REFUND_IN_FLIGHT_FRESH")
+            self._append(acct, refund_id, EventType.TIMED_OUT, detail="recovered: no outcome recorded")
+        try:
+            outcome = gateway.lookup(refund_id)
+        except Exception:  # noqa: BLE001
+            return RefundStatus.UNKNOWN
+        if outcome is GatewayOutcome.NOT_FOUND:
+            return RefundStatus.UNKNOWN
+        return self._apply_outcome(acct, refund_id, outcome, source="recovery-lookup")
+
+    def captured(self, session: ServerSession, order_id: str) -> Money:
+        with self._lock:
+            return self._account(session, order_id).captured
 
     def _apply_outcome(self, acct: OrderAccount, refund_id: str, outcome: GatewayOutcome, source: str) -> RefundStatus:
         with self._lock:

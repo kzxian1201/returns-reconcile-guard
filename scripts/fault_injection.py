@@ -1,13 +1,27 @@
-"""Phase 4 stub: fault-injection scenarios. NOT IMPLEMENTED.
+"""Run all fault-injection scenarios and print each invariant check.
 
-Planned scenarios: gateway timeout, empty retrieval, prompt injection in buyer
-message and in retrieved docs, agent step-cap exhaustion.
+Exit 0 if every check holds, 1 otherwise. Synthetic, in-memory only.
 """
 
 import sys
+from pathlib import Path
 
-SCENARIOS = ("gateway_timeout", "empty_retrieval", "prompt_injection", "step_cap")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from runtime.faults import SCENARIOS  # noqa: E402
+
+
+def main() -> int:
+    failed = 0
+    for name, fn in SCENARIOS.items():
+        res = fn()
+        print(f"[{'PASS' if res.passed else 'FAIL'}] {name}")
+        for check, ok in res.checks.items():
+            print(f"    {'ok ' if ok else 'BAD'} {check}")
+        failed += not res.passed
+    print(f"\n{len(SCENARIOS) - failed}/{len(SCENARIOS)} scenarios held all invariants")
+    return 0 if failed == 0 else 1
+
 
 if __name__ == "__main__":
-    print("fault_injection: NOT IMPLEMENTED (Phase 4).", file=sys.stderr)
-    sys.exit(2)
+    sys.exit(main())

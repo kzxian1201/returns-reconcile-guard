@@ -6,10 +6,11 @@ Guardrailed core for a marketplace returns/refund assistant for sellers.
 > rules live in `packs/` so additional markets can be added later without editing `core/`.
 
 **Status:**
-- Phase 1 (core invariants) and Phase 3 (read-only reconciliation, synthetic data) are done.
+- Phase 1 (core invariants), Phase 3 (read-only reconciliation, synthetic data) and Phase 4
+  (draft -> approve -> execute workflow, fault injection; in-memory) are done.
 - Phase 2 has an eval harness and 50 synthetic MY fixtures, but no agent or LLM judge is wired,
   so no eval results exist yet.
-- Phases 4-5 are stubs.
+- Phase 5 is a stub.
 
 See [docs/phases.md](docs/phases.md).
 
@@ -30,6 +31,10 @@ deterministic code, not in prompts.
 - Every denial carries a stable error code and is written to an audit log.
 - MY PII redaction: NFKC + invisible-character strip, +60 phones, valid-date MyKad,
   non-PII numbers preserved.
+- The assistant can only draft refunds/coupons; a separate approver approves the exact payload
+  hash, and execution happens once. Any gateway non-answer is UNKNOWN and keeps the balance held.
+- The agent loop terminates fail-closed on step cap, repeated guard denials, missing evidence,
+  or model errors, and always hands off to a human.
 - Reconciliation is read-only and fails closed on undeclared columns, malformed cells, and
   unverified rule books. Discrepancies report order, rule version, expected vs actual sen, and source line.
 
@@ -37,12 +42,13 @@ deterministic code, not in prompts.
 
 ```
 core/        domain-neutral invariants and reconciliation engine (no brand/country strings)
-guardrails/  normalization + redaction engine
+guardrails/  normalization, redaction, retrieved-document injection screen
+runtime/     assistant tool gateway (no execution tools), bounded agent loop, fault scenarios
 packs/my/    Malaysia: PII detectors, export schema, rule book (unverified, empty)
 evals/       eval harness: schema, fixtures (dev + holdout), assertions, runner
 app/         Phase 5 stub
 docs/        roadmap, architecture, ADRs, reference mapping
-tests/       T, R, P, M, S (reconciliation), E (eval harness); synthetic recon data in tests/fixtures/
+tests/       T, R, P, M, S (reconciliation), W (workflow), F (faults), E (eval harness)
 ```
 
 ## Run tests
@@ -50,6 +56,12 @@ tests/       T, R, P, M, S (reconciliation), E (eval harness); synthetic recon d
 ```
 python -m pip install pytest
 python -m pytest
+```
+
+## Run fault injection
+
+```
+python scripts/fault_injection.py
 ```
 
 ## Run evals

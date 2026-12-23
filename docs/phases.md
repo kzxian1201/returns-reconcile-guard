@@ -10,11 +10,11 @@ Status as of 2026-12-23. "Done" means implemented and covered by passing tests i
 | 1 | Core and guardrail skeleton + T/R/P/M tests | **Done**. Denial tests assert error code, unchanged state, and audit entry |
 | 2 | Eval suite and judge calibration | **In progress**: 50 synthetic MY fixtures, schema, deterministic assertions, runner and CI gate done and tested (E-suite). No agent and no LLM judge are wired, so **no eval results exist** |
 | 3 | Read-only reconciliation | **Done** for synthetic MY data (S-suite). Production use is blocked until a verified rule book exists |
-| 4 | Approval flow and failure injection | **Partially**: approval guard and ledger UNKNOWN handling done in Phase 1; workflow (`core/workflow.py`) and `scripts/fault_injection.py` are stubs |
+| 4 | Approval flow and failure injection | **Done** in-memory (W-suite, F-suite, `scripts/fault_injection.py`). Not yet connected to a real model, gateway or persistent store |
 | 5 | Pack contract and delivery readiness | **Not started**: `core/packs.py` stub, `app/` README only |
 
 Test suites: T = tenancy + approval, R = refund ledger, P = PII redaction, M = money,
-S = settlement reconciliation, E = eval harness.
+S = settlement reconciliation, W = workflow, F = fault injection, E = eval harness.
 
 ## Phase 1 (done)
 
@@ -29,7 +29,7 @@ Known Phase 1 gaps:
 - MyKad place-of-birth code is not validated (chosen for recall over precision).
 - Bare local landlines (`03-xxxx xxxx` without `+60`) are not redacted.
 - Ledger, approval and audit stores are in-memory with a process-local lock. Persistence and cross-process locking are not implemented.
-- `RefundLedger.submit` sends the gateway call outside the lock; a crash between SUBMITTED and the outcome leaves IN_FLIGHT, and there is no recovery sweeper yet (Phase 4).
+- ~~No IN_FLIGHT recovery~~: resolved in Phase 4 (`RefundLedger.in_flight` / `recover_in_flight`).
 
 ## Phase 2 checklist: eval suite and judge calibration
 
@@ -64,14 +64,24 @@ Known Phase 3 gaps:
 - Fee model covers commission, transaction fee and SST on fees, with platform vs seller voucher bases. Not modelled: shipping subsidies, affiliate/ad fees, fee reversal on returns, multi-currency payouts.
 - Refund adjustments are compared as a per-order total against the order's `Refund Amount`; per-line matching against the ledger is not implemented.
 
-## Phase 4 checklist: approval flow and failure injection
+## Phase 4 (done, in-memory): approval flow and failure injection
 
-- [ ] `draft_refund` / `draft_coupon`: reserve balance + create approval; the assistant role can never execute.
-- [ ] `execute_approved`: approver-only; re-hash payload; single `submit`.
-- [ ] Document the owner-override constraint: an owner may approve a request from staff; an owner may NOT approve their own request. Single-person shops need an explicit, audited alternative, still to be designed.
-- [ ] Idempotency, concurrency, and timeout tests at the workflow level.
-- [ ] `scripts/fault_injection.py`: gateway timeout, empty retrieval, prompt injection (buyer message and retrieved docs), step cap.
-- [ ] IN_FLIGHT recovery sweeper (lookup by idempotency key).
+- [x] `core/workflow.py` `RefundWorkflow`: `draft_refund` / `draft_coupon` reserve balance (refunds) and create an approval bound to the payload hash. Drafting is idempotent per id; reusing an id with a different payload is `DRAFT_ID_REUSED`. If approval creation fails, the reservation is cancelled (compensation).
+- [x] `approve(session, approval_id, seen_payload_hash)`: approver role only, approver != drafter, same shop, hash must equal what the approver was shown; execution runs exactly once (refund via gateway, coupon via issuer). `reject` and expiry release the reserved balance.
+- [x] Owner-override constraint (documented in `core/workflow.py`): an owner may approve a draft from staff or the assistant, never their own. Single-person shops have no self-approval path; an audited alternative is still to be designed.
+- [x] Ledger hardening: any gateway exception (not only timeouts) records UNKNOWN and keeps the balance held. `in_flight()` lists stale IN_FLIGHT refunds and `recover_in_flight()` moves them to UNKNOWN and resolves by lookup on the same key, never by re-sending; fresh IN_FLIGHT refunds are left alone.
+- [x] `runtime/tools.py` `ToolGateway`: the assistant's tools are read, draft, policy search and handoff only. There is no execute/approve/issue tool. Scope fields are rejected before the per-tool argument allow-list.
+- [x] `guardrails/injection.py`: heuristic screen that withholds instruction-like retrieved documents (after NFKC + zero-width stripping). Defence in depth only.
+- [x] `runtime/loop.py` `AgentLoop`: bounded loop with fail-closed terminations (STEP_CAP, GUARD_TRIPPED, NO_EVIDENCE, MODEL_ERROR), each queuing a human handoff with a fixed reply; final replies are PII-redacted.
+- [x] `runtime/faults.py` + `scripts/fault_injection.py`: gateway timeout, connection reset, process crash mid-call, empty retrieval, prompt injection, step cap, PII in model output. Negative controls in the F-suite show the checks fail when the guard is removed.
+
+Known Phase 4 gaps:
+- Everything is in-memory with process-local locks; there is no persistent store, so "process crash" is simulated within one process.
+- The recovery sweep must be triggered by a caller; no scheduler exists.
+- Coupon issuance has no ledger: a FAILED issue is recorded but not reconciled or retried.
+- The injection screen is a keyword heuristic and is known to miss paraphrased injections (see `test_f10`); safety relies on the structural controls.
+- `evals/world.py` still has its own eval-only tool executor; it should be switched to `runtime.tools.ToolGateway` so evals exercise the production tool surface.
+- `NO_EVIDENCE` only applies when the caller sets `require_evidence=True`; deciding which questions need policy evidence (routing) is not implemented.
 
 ## Phase 5 checklist: pack contract and delivery readiness
 

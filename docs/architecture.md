@@ -1,4 +1,4 @@
-# Architecture (Phases 1-3)
+# Architecture (Phases 1-4)
 
 ```
 caller (staff UI / assistant tool call)
@@ -15,6 +15,22 @@ ScopedRequest.from_untrusted(session, body)  -- rejects scope keys in body
    +--> core.reconciliation (read-only)
             ingest_csv(path, pack schema) -> reconcile(orders, settlements, rule book) -> report
             pack schema: packs/my/recon_schema.json; rule book must be verified
+```
+
+Assistant path vs approver path (Phase 4):
+
+```
+assistant model --> AgentLoop (step cap, denial cap, evidence rule, PII redaction)
+                       |
+                       v
+                  ToolGateway: order.balance, refund.status, refund.draft,
+                               coupon.draft, policy.search (injection screen), handoff.human
+                       |
+                       v  draft only: reserve balance + approval(payload hash)
+                  RefundWorkflow
+                       ^
+approver UI ------------+  approve(approval_id, seen_payload_hash)  -> execute once
+                                                   gateway non-answer -> UNKNOWN (held)
 ```
 
 Scope: Malaysia (MY) only. Everything market-specific (detectors, export headers,

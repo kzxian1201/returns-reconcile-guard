@@ -18,4 +18,6 @@ markers = [
   "refund: R-suite, ledger-derived refund status",
   "pii: P-suite, redaction",
   "recon: S-suite, read-only settlement reconciliation",
+  "workflow: W-suite, draft -> approve -> execute",
+  "faults: F-suite, fault injection and agent loop terminations",
 ]
